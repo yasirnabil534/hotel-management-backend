@@ -6,6 +6,8 @@ import {
   IsOptional,
   IsArray,
   ArrayMaxSize,
+  IsMongoId,
+  ValidateIf,
 } from 'class-validator';
 
 export class CreateProductDto {
@@ -29,6 +31,12 @@ export class CreateProductDto {
   @ArrayMaxSize(5, { message: 'A product can have at most 5 images' })
   @IsString({ each: true })
   images?: string[];
+
+  @ApiProperty({ type: [String], required: false })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsArray()
+  @IsMongoId({ each: true })
+  subcategoryIds?: string[];
 
   @ApiProperty()
   @IsString()
@@ -69,9 +77,14 @@ export class UpdateProductDto {
   @IsString({ each: true })
   images?: string[];
 
+  @ApiProperty({ type: [String], required: false })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsArray()
+  @IsMongoId({ each: true })
+  subcategoryIds?: string[];
+
   @ApiProperty({ required: false })
   @IsOptional()
   @IsString()
   categoryId?: string;
 }
-

@@ -30,4 +30,6 @@ export class Product {
 
   @ApiProperty()
   categoryId: string;
+  @ApiProperty({ type: [String] })
+  subcategoryIds: string[];
 }

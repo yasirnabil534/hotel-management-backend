@@ -20,13 +20,13 @@ export class ProductService implements IProductService {
   async create(createProductDto: CreateProductDto): Promise<Product> {
     try {
       this.validateImagePayload(createProductDto.images);
-      return this.productRepository.create(createProductDto);
+      return await this.productRepository.create(createProductDto);
     } catch (error) {
       this.handlePrismaError(error);
     }
   }
 
-  async findAll(query?: Record<string, any>): Promise<Product[]> {
+  async findAll(query?: Record<string, any>) {
     try {
       return this.productRepository.findAll(query || {});
     } catch (error) {
@@ -123,4 +123,4 @@ export class ProductService implements IProductService {
         throw error;
     }
   }
-}
+}
