@@ -58,7 +58,6 @@ model Service {
   updatedAt   DateTime @updatedAt
 
   hotel    Hotel      @relation(fields: [hotelId], references: [id], onDelete: Cascade)
-  products Product[]
 }
 
 model Product {
@@ -70,10 +69,11 @@ model Product {
   serviceId   String   @db.ObjectId
   hotelId     String   @db.ObjectId
   categoryId  String   @db.ObjectId
+  subcategoryIds String[] @default([]) @db.ObjectId
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  service Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  service SystemService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
   hotel   Hotel   @relation(fields: [hotelId], references: [id], onDelete: Cascade)
   category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   OrderProduct OrderProduct[]
@@ -87,6 +87,10 @@ model Category {
   hotelId   String   @db.ObjectId
   images    String[] @default([])  // Change to non-optional with default empty value
   parentId  String?  @db.ObjectId
+  kind String? // MAIN, SUB or LEGACY (retired child ID for older clients)
+  normalizedName String?
+  sharedId String? @db.ObjectId
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -118,10 +122,13 @@ model SystemService {
   hotelId             String   @db.ObjectId
   serviceTemplateId   String   @db.ObjectId
   isActive            Boolean  @default(true)
+  sharedMenu Boolean @default(false)
+  catalogRevision String?
 
   hotel               Hotel    @relation(fields: [hotelId], references: [id], onDelete: Cascade)
   systemService       ServiceTemplate   @relation(fields: [serviceTemplateId], references: [id], onDelete: Cascade)
   Category  Category[]
+  products  Product[]
 }
 
 model OrderProduct {

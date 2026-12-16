@@ -10,7 +10,7 @@ import {
   Put,
   Req,
   Res,
-  UseInterceptors,
+  UseGuards,
 } from '@nestjs/common';
 import { ObjectIdPipe } from 'src/utils/object-id.pipe';
 import { ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
@@ -18,9 +18,11 @@ import { FastifyReply, FastifyRequest } from 'fastify';
 import { CreateProductDto, UpdateProductDto } from './product.dto';
 import { Product } from './product.entity';
 import { IProductService } from './product.interface';
-import { QueryProcessorInterceptor } from 'src/common/query-processor.interceptor';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { CatalogGuard } from '../common/catalog.guard';
 
 @ApiTags('Product APIs')
+@UseGuards(JwtAuthGuard, CatalogGuard)
 @Controller('/products')
 export class ProductController {
   private readonly logger = new Logger(ProductController.name);
@@ -62,7 +64,10 @@ export class ProductController {
   }
 
   @Get()
-  @ApiOperation({ summary: 'Get all products', description: 'Filterable by: hotelId, search' })
+  @ApiOperation({
+    summary: 'Get all products',
+    description: 'Filterable by: hotelId, search',
+  })
   @ApiQuery({
     name: 'hotelId',
     required: false,
@@ -85,7 +90,8 @@ export class ProductController {
     name: 'search',
     required: false,
     type: String,
-    description: 'Search term for filtering categories',
+    description:
+      'Search product names, main categories and shared subcategories',
   })
   @ApiQuery({
     name: 'sortBy',
@@ -99,16 +105,29 @@ export class ProductController {
     enum: ['asc', 'desc'],
     description: 'Sort order (ascending or descending)',
   })
-  @ApiResponse({
-    status: 200,
-    description: 'Return all categories.',
-    type: [Product],
+  @ApiQuery({ name: 'serviceId', required: false, type: String })
+  @ApiQuery({ name: 'categoryId', required: false, type: String })
+  @ApiQuery({
+    name: 'subcategoryIds',
+    required: false,
+    type: String,
+    description: 'Comma-separated IDs, all required',
   })
-  @UseInterceptors(QueryProcessorInterceptor)
   @ApiResponse({
     status: 200,
-    description: 'Return all products.',
-    type: [Product],
+    description: 'Return filtered products with a stable page and total count.',
+    schema: {
+      type: 'object',
+      properties: {
+        data: {
+          type: 'array',
+          items: { $ref: '#/components/schemas/Product' },
+        },
+        page: { type: 'integer' },
+        limit: { type: 'integer' },
+        total: { type: 'integer' },
+      },
+    },
   })
   async findAll(
     @Req() req: FastifyRequest,
@@ -119,7 +138,7 @@ export class ProductController {
       reply.send({
         statusCode: 200,
         statusMessage: 'Success',
-        data: products,
+        ...products,
       });
     } catch (error) {
       this.logger.error(
@@ -204,7 +223,10 @@ export class ProductController {
     type: Product,
   })
   @ApiResponse({ status: 404, description: 'Product not found.' })
-  async findOne(@Param('id', ObjectIdPipe) id: string, @Res() reply: FastifyReply): Promise<void> {
+  async findOne(
+    @Param('id', ObjectIdPipe) id: string,
+    @Res() reply: FastifyReply,
+  ): Promise<void> {
     try {
       const product = await this.productService.findOne(id);
       reply.send({
@@ -265,7 +287,10 @@ export class ProductController {
     description: 'The product has been successfully deleted.',
   })
   @ApiResponse({ status: 404, description: 'Product not found.' })
-  async remove(@Param('id', ObjectIdPipe) id: string, @Res() reply: FastifyReply): Promise<void> {
+  async remove(
+    @Param('id', ObjectIdPipe) id: string,
+    @Res() reply: FastifyReply,
+  ): Promise<void> {
     try {
       await this.productService.remove(id);
       reply.code(200).send({

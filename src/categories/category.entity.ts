@@ -3,13 +3,17 @@ import { Hotel } from '../hotels/hotel.entity';
 import { Service } from '../services/service.entity';
 
 export class Category {
+  @ApiProperty({ required: false, enum: ['MAIN', 'SUB'] })
+  kind?: string;
   @ApiProperty({ description: 'The unique identifier of the category' })
   id: string;
 
   @ApiProperty({ description: 'The name of the category' })
   name: string;
 
-  @ApiProperty({ description: 'The ID of the service this category belongs to' })
+  @ApiProperty({
+    description: 'The ID of the service this category belongs to',
+  })
   serviceId: string;
 
   @ApiProperty({ description: 'The ID of the hotel this category belongs to' })
@@ -29,9 +33,15 @@ export class Category {
   @ApiProperty({ description: 'The date when the category was last updated' })
   updatedAt: Date;
 
-  @ApiProperty({ description: 'The service this category belongs to', type: () => Service })
+  @ApiProperty({
+    description: 'The service this category belongs to',
+    type: () => Service,
+  })
   service: Service;
 
-  @ApiProperty({ description: 'The hotel this category belongs to', type: () => Hotel })
+  @ApiProperty({
+    description: 'The hotel this category belongs to',
+    type: () => Hotel,
+  })
   hotel: Hotel;
 }
