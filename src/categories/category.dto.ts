@@ -1,13 +1,26 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsString, IsNotEmpty, IsOptional } from 'class-validator';
+import {
+  IsIn,
+  IsArray,
+  IsString,
+  IsNotEmpty,
+  IsOptional,
+} from 'class-validator';
 
 export class CreateCategoryDto {
+  @IsOptional()
+  @IsIn(['MAIN', 'SUB'])
+  @ApiProperty({ required: false, enum: ['MAIN', 'SUB'] })
+  kind?: 'MAIN' | 'SUB';
   @ApiProperty({ description: 'The name of the category' })
   @IsString()
   @IsNotEmpty()
   name: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) images?: string[];
 
-  @ApiProperty({ description: 'The ID of the service this category belongs to' })
+  @ApiProperty({
+    description: 'The ID of the service this category belongs to',
+  })
   @IsString()
   @IsNotEmpty()
   serviceId: string;
@@ -31,6 +44,7 @@ export class UpdateCategoryDto {
   @IsOptional()
   @IsString()
   name?: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) images?: string[];
 
   @ApiProperty({
     required: false,

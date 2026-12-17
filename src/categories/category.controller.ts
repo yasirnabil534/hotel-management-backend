@@ -9,26 +9,58 @@ import {
   Inject,
   Logger,
   Res,
-  UseInterceptors,
+  UseGuards,
   Req,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
+import {
+  ApiBody,
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiQuery,
+} from '@nestjs/swagger';
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { ICategoryService } from './category.interface';
 import { CreateCategoryDto, UpdateCategoryDto } from './category.dto';
 import { Category } from './category.entity';
-import { QueryProcessorInterceptor } from '../common/query-processor.interceptor';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { MenuMigration } from './menu-migration';
+import { CatalogGuard } from '../common/catalog.guard';
 import { ObjectIdPipe } from '../utils/object-id.pipe';
 
 @ApiTags('Categories')
+@UseGuards(JwtAuthGuard, CatalogGuard)
 @Controller('/categories')
 export class CategoryController {
   private readonly logger = new Logger(CategoryController.name);
 
   constructor(
+    private readonly migration: MenuMigration,
     @Inject('ICategoryService')
-    private readonly categoryService: ICategoryService
+    private readonly categoryService: ICategoryService,
   ) {}
+
+  @Post('menu/:serviceId/preview')
+  preview(@Param('serviceId') id: string) {
+    return this.migration.preview(id);
+  }
+
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['revision'],
+      properties: {
+        revision: {
+          type: 'string',
+          description: 'Revision returned by preview',
+        },
+      },
+    },
+  })
+  @Post('menu/:serviceId/enable')
+  enable(@Param('serviceId') id: string, @Body('revision') revision: string) {
+    return this.migration.enable(id, revision);
+  }
 
   @Post()
   @ApiOperation({ summary: 'Create a new category' })
@@ -62,7 +94,11 @@ export class CategoryController {
   }
 
   @Get()
-  @ApiOperation({ summary: 'Get all categories', description: 'Filterable by: hotelId, search' })
+  @ApiQuery({ name: 'kind', required: false, enum: ['MAIN', 'SUB'] })
+  @ApiOperation({
+    summary: 'Get all categories',
+    description: 'Filterable by: hotelId, search',
+  })
   @ApiQuery({
     name: 'hotelId',
     required: false,
@@ -104,7 +140,7 @@ export class CategoryController {
     description: 'Return all categories.',
     type: [Category],
   })
-  @UseInterceptors(QueryProcessorInterceptor)
+  @ApiQuery({ name: 'serviceId', required: false, type: String })
   async findAll(
     @Req() req: FastifyRequest,
     @Res() reply: FastifyReply,
@@ -121,8 +157,8 @@ export class CategoryController {
         `Error fetching all categories: ${error.message}`,
         error.stack,
       );
-      reply.code(500).send({
-        statusCode: 500,
+      reply.code(error.status || 500).send({
+        statusCode: error.status || 500,
         statusMessage: 'Failed',
         error: error.message,
       });
@@ -184,8 +220,8 @@ export class CategoryController {
         `Error fetching categories for hotel ${hotelId}: ${error.message}`,
         error.stack,
       );
-      reply.code(500).send({
-        statusCode: 500,
+      reply.code(error.status || 500).send({
+        statusCode: error.status || 500,
         statusMessage: 'Failed',
         error: error.message,
       });
@@ -215,8 +251,8 @@ export class CategoryController {
         `Error fetching categories for service ${serviceId}: ${error.message}`,
         error.stack,
       );
-      reply.code(500).send({
-        statusCode: 500,
+      reply.code(error.status || 500).send({
+        statusCode: error.status || 500,
         statusMessage: 'Failed',
         error: error.message,
       });

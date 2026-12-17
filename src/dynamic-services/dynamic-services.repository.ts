@@ -124,7 +124,7 @@ export class DynamicServicesRepository implements ISystemServiceRepository {
     try {
       return this.prisma.systemService.update({
         where: { id },
-        data: updateSystemServiceDto,
+        data: {name:updateSystemServiceDto.name,description:updateSystemServiceDto.description,link:updateSystemServiceDto.link,image:updateSystemServiceDto.image},
         // include: {
         //   hotel: true,
         //   systemService: true,

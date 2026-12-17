@@ -1,6 +1,19 @@
-import { ConflictException, Injectable } from '@nestjs/common';
-import { Category } from '@prisma/client';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma, Category } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  catalogWrite,
+  checkKind,
+  label,
+  objectId,
+  paging,
+  visibleCategories,
+} from '../common/catalog';
 import { CreateCategoryDto, UpdateCategoryDto } from './category.dto';
 import { ICategoryRepository } from './category.interface';
 
@@ -8,133 +21,184 @@ import { ICategoryRepository } from './category.interface';
 export class CategoryRepository implements ICategoryRepository {
   constructor(private prisma: PrismaService) {}
 
-  async create(createCategoryDto: CreateCategoryDto): Promise<Category> {
-    try {
-      return await this.prisma.category.create({
-        data: createCategoryDto,
-        // include: { service: true, hotel: true },
-      });
-    } catch (error) {
-      console.error('Error creating category in repository:', error);
-      throw error;
-    }
+  async create(dto: CreateCategoryDto) {
+    const { hotelId, serviceId, images } = dto;
+    const scope = { hotelId, serviceId };
+    const names = label(dto.name);
+    return catalogWrite(
+      this.prisma,
+      serviceId,
+      hotelId,
+      async (tx, service) => {
+        if (service.sharedMenu) {
+          if (dto.parentId)
+            throw new BadRequestException(
+              'Shared categories cannot have a parent',
+            );
+          const kind = dto.kind ?? 'MAIN';
+          checkKind(kind);
+          if (kind === 'SUB') {
+            const existing = await tx.category.findFirst({
+              where: { ...scope, kind, normalizedName: names.normalizedName },
+            });
+            if (existing) return existing;
+          }
+          return tx.category.create({
+            data: { ...scope, ...names, kind, images },
+          });
+        }
+        if (dto.kind)
+          throw new BadRequestException(
+            'Enable the shared menu for this service first',
+          );
+        if (dto.parentId) await this.validParent(tx, dto.parentId, scope);
+        return tx.category.create({
+          data: {
+            ...scope,
+            name: names.name,
+            images,
+            parentId: dto.parentId || null,
+          },
+        });
+      },
+    );
   }
 
-  async findAll(query: Record<string, any>): Promise<Category[]> {
-    try {
-      const { page, limit, sortBy, sortOrder, search, hotelId, ...filters } = query;
-      const skip = page
-        ? (parseInt(page || '1') - 1) * parseInt(limit || '10')
-        : 1;
-      const take = limit ? parseInt(limit) : 10;
-
-      let orderBy = undefined;
-      if (sortBy) {
-        orderBy = {
-          [sortBy]: sortOrder?.toLowerCase() === 'desc' ? 'desc' : 'asc',
-        };
-      }
-      let allFilters = { ...filters };
-
-      // Filter by hotelId
-      if (hotelId) {
-        allFilters.hotelId = hotelId;
-      }
-
-      if (search) {
-        allFilters = {
-          ...allFilters,
-          AND: [
-            {
-              name: {
-                contains: search,
-                mode: 'insensitive',
-              },
-            },
-          ],
-        };
-      }
-
-      return await this.prisma.category.findMany({
-        where: allFilters,
-        skip,
-        take,
-        orderBy,
-        // include: { service: true, hotel: true },
-      });
-    } catch (error) {
-      console.error('Error finding all categories in repository:', error);
-      throw error;
-    }
-  }
-
-  async findOne(id: string): Promise<Category | null> {
-    try {
-      return await this.prisma.category.findUnique({
-        where: { id },
-        // include: { service: true, hotel: true },
-      });
-    } catch (error) {
-      console.error(`Error finding category with id ${id} in repository:`, error);
-      throw error;
-    }
-  }
-
-  async findByHotel(hotelId: string): Promise<Category[]> {
-    try {
-      return await this.prisma.category.findMany({
-        where: { hotelId },
-        // include: { service: true, hotel: true },
-      });
-    } catch (error) {
-      console.error(`Error finding categories for hotel ${hotelId} in repository:`, error);
-      throw error;
-    }
-  }
-
-  async findByService(serviceId: string): Promise<Category[]> {
-    try {
-      return await this.prisma.category.findMany({
-        where: { serviceId },
-        // include: { service: true, hotel: true },
-      });
-    } catch (error) {
-      console.error(`Error finding categories for service ${serviceId} in repository:`, error);
-      throw error;
-    }
-  }
-
-  async update(
+  private async validParent(
+    tx: Prisma.TransactionClient,
     id: string,
-    updateCategoryDto: UpdateCategoryDto,
-  ): Promise<Category> {
-    try {
-      return await this.prisma.category.update({
-        where: { id },
-        data: updateCategoryDto,
-        // include: { service: true, hotel: true },
-      });
-    } catch (error) {
-      console.error(`Error updating category with id ${id} in repository:`, error);
-      throw error;
-    }
+    scope: { hotelId: string; serviceId: string },
+  ) {
+    const parent = await tx.category.findFirst({
+      where: { ...scope, id: objectId(id) },
+    });
+    if (!parent || parent.parentId || parent.kind)
+      throw new BadRequestException('Invalid parent category');
   }
 
-  async remove(id: string): Promise<void> {
-    const children = await this.prisma.category.count({ where: { parentId: id } });
-    if (children > 0) {
-      throw new ConflictException(
-        `Category has ${children} sub-categor${children > 1 ? 'ies' : 'y'}; delete them first.`,
-      );
-    }
+  async findAll(query: Record<string, any>) {
+    const { limit, skip } = paging(query);
+    const { hotelId, serviceId, kind, search } = query;
+    checkKind(kind);
+    const where: Prisma.CategoryWhereInput = {
+      ...(kind ? { kind } : visibleCategories),
+      ...(hotelId && { hotelId: objectId(hotelId) }),
+      ...(serviceId && { serviceId: objectId(serviceId) }),
+      ...(search && {
+        name: { contains: String(search), mode: 'insensitive' },
+      }),
+    };
+    const order = query.sortOrder === 'desc' ? 'desc' : 'asc';
+    const items = await this.prisma.category.findMany({
+      where,
+      skip,
+      take: limit,
+      orderBy: [
+        query.sortBy === 'createdAt' ? { createdAt: order } : { name: order },
+        { id: 'asc' },
+      ],
+    });
+    if (query.usage !== 'true' || !serviceId) return items;
+    const counts = new Map<string, number>();
+    const rows = await this.prisma.product.findMany({
+      where: { serviceId, hotelId },
+      select: { subcategoryIds: true },
+    });
+    for (const row of rows)
+      for (const id of row.subcategoryIds)
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+    return items.map(c => ({ ...c, usageCount: counts.get(c.id) ?? 0 }));
+  }
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.product.deleteMany({ where: { categoryId: id } });
+  async findOne(id: string) {
+    return this.prisma.category.findUnique({ where: { id } });
+  }
+  async findByHotel(hotelId: string) {
+    return this.prisma.category.findMany({
+      where: { hotelId, ...visibleCategories },
+    });
+  }
+  async findByService(serviceId: string) {
+    return this.prisma.category.findMany({
+      where: { serviceId, ...visibleCategories },
+    });
+  }
+  private async modify<T>(
+    id: string,
+    run: (tx: Prisma.TransactionClient, current: Category) => Promise<T>,
+  ) {
+    const item = await this.findOne(id);
+    if (!item) throw new NotFoundException();
+    return catalogWrite(this.prisma, item.serviceId, item.hotelId, async tx => {
+      const current = await tx.category.findUniqueOrThrow({ where: { id } });
+      if (current.kind === 'LEGACY')
+        throw new ConflictException('This category has been migrated');
+      return run(tx, current);
+    });
+  }
+  async update(id: string, dto: UpdateCategoryDto) {
+    return this.modify(id, async (tx, current) => {
+      const { hotelId, serviceId, kind } = current;
+      const data: Prisma.CategoryUncheckedUpdateInput = { images: dto.images };
+      if (dto.name !== undefined) {
+        const names = label(dto.name);
+        data.name = names.name;
+        if (kind) {
+          data.normalizedName = names.normalizedName;
+          if (
+            kind === 'SUB' &&
+            (await tx.category.count({
+              where: {
+                hotelId,
+                serviceId,
+                kind,
+                normalizedName: names.normalizedName,
+                id: { not: id },
+              },
+            }))
+          )
+            throw new ConflictException(
+              'This shared subcategory already exists',
+            );
+        }
+      }
+      if (dto.parentId !== undefined) {
+        if (kind)
+          throw new BadRequestException(
+            'Shared categories cannot be reparented',
+          );
+        if (dto.parentId)
+          await this.validParent(tx, dto.parentId, { hotelId, serviceId });
+        data.parentId = dto.parentId;
+      }
+      return tx.category.update({ where: { id }, data });
+    });
+  }
+  async remove(id: string) {
+    return this.modify(id, async (tx, current) => {
+      if (
+        await tx.product.count({
+          where: { OR: [{ categoryId: id }, { subcategoryIds: { has: id } }] },
+        })
+      )
+        throw new ConflictException(
+          'Move or unassign all products before deleting this category.',
+        );
+      if (
+        await tx.category.count({
+          where: { parentId: id, ...visibleCategories },
+        })
+      )
+        throw new ConflictException('Move or delete child categories first.');
+      // Aliases are no longer valid if either side has been removed.
+      if (current.kind)
+        await tx.category.deleteMany({
+          where: { kind: 'LEGACY', OR: [{ parentId: id }, { sharedId: id }] },
+        });
       await tx.category.delete({ where: { id } });
     });
   }
-
-  async countChildren(parentId: string): Promise<number> {
+  async countChildren(parentId: string) {
     return this.prisma.category.count({ where: { parentId } });
   }
 }
