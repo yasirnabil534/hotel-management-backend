@@ -26,7 +26,7 @@ import { Category } from './category.entity';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { MenuMigration } from './menu-migration';
 import { CatalogGuard } from '../common/catalog.guard';
-import { ObjectIdPipe } from 'src/utils/object-id.pipe';
+import { ObjectIdPipe } from '../utils/object-id.pipe';
 
 @ApiTags('Categories')
 @UseGuards(JwtAuthGuard, CatalogGuard)
