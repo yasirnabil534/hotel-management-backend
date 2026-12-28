@@ -1,5 +1,5 @@
 import { GuestController } from './guest.controller';
-import { GuestOrJwtGuard, deviceId } from './guest-access';
+import { GuestOrJwtGuard, deviceId, guestOrigin } from './guest-access';
 import { RoomBookingService } from '../room-bookings/room-booking.service';
 
 describe('browser room access', () => {
@@ -78,6 +78,50 @@ describe('browser room access', () => {
     await controller.join(req, room.id, response as any);
     return deviceId(req);
   }
+  it('checks the exact site when a proxied GET omits Origin', () => {
+    process.env.GUEST_WEB_ORIGIN = ' https://guest.example.org/ ';
+    const headers = {
+      'x-guest-web': '1',
+      referer: 'https://guest.example.org/join',
+    };
+    expect(guestOrigin({ method: 'GET', headers })).toBe(
+      'https://guest.example.org',
+    );
+    for (const method of ['POST', 'PATCH', 'DELETE']) {
+      expect(() => guestOrigin({ method, headers })).toThrow();
+    }
+    for (const invalid of [
+      { referer: 'https://guest.example.org.other.test/' },
+      { referer: undefined },
+      { origin: 'https://other.example.org' },
+      { origin: 'null' },
+      { 'x-guest-web': undefined },
+    ]) {
+      expect(() =>
+        guestOrigin({ method: 'GET', headers: { ...headers, ...invalid } }),
+      ).toThrow();
+    }
+  });
+
+  it('uses the known production origin only on its matching Vercel project', () => {
+    const env = process.env;
+    try {
+      process.env = {
+        ...env,
+        GUEST_WEB_ORIGIN: '',
+        VERCEL_ENV: 'production',
+        VERCEL_PROJECT_PRODUCTION_URL: 'project-kudd7.vercel.app',
+      };
+      const req = phone();
+      req.headers.origin = 'https://hms-guest-web-five.vercel.app';
+      expect(guestOrigin(req)).toBe(req.headers.origin);
+      process.env.VERCEL_PROJECT_PRODUCTION_URL = 'other.vercel.app';
+      expect(() => guestOrigin(req)).toThrow();
+    } finally {
+      process.env = env;
+    }
+  });
+
   it('requires individual approval and invalidates the stay at checkout', async () => {
     const first = phone(),
       second = phone();

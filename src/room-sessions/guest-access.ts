@@ -8,9 +8,33 @@ import { createHash } from 'node:crypto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PrismaService } from '../prisma/prisma.service';
 
+function configuredOrigin() {
+  const configured = process.env.GUEST_WEB_ORIGIN?.trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  if (process.env.VERCEL_ENV === 'production') {
+    // Only the existing production project has a known guest deployment.
+    if (
+      process.env.VERCEL_PROJECT_PRODUCTION_URL === 'project-kudd7.vercel.app'
+    )
+      return 'https://hms-guest-web-five.vercel.app';
+    throw new ForbiddenException('Guest origin is not configured');
+  }
+  return 'http://localhost:8081';
+}
+
 export function guestOrigin(req: any) {
-  const origin = process.env.GUEST_WEB_ORIGIN || 'http://localhost:8081';
-  if (req.headers['x-guest-web'] !== '1' || req.headers.origin !== origin)
+  const origin = configuredOrigin();
+  let source = req.headers.origin;
+  // Same-origin browser GETs typically omit Origin. Never substitute a
+  // referrer for an explicit Origin or for a request that changes state.
+  if (source === undefined && req.method === 'GET' && req.headers.referer) {
+    try {
+      source = new URL(req.headers.referer).origin;
+    } catch {
+      throw new ForbiddenException('Invalid guest origin');
+    }
+  }
+  if (req.headers['x-guest-web'] !== '1' || !origin || source !== origin)
     throw new ForbiddenException('Invalid guest origin');
   return origin;
 }
