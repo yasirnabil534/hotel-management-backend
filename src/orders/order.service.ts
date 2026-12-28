@@ -80,9 +80,9 @@ export class OrderService implements IOrderService {
     }
   }
 
-  async findByRoom(roomId: string): Promise<Order[]> {
+  async findByRoom(roomId: string, since?: Date): Promise<Order[]> {
     try {
-      return this.orderRepository.findByRoom(roomId);
+      return this.orderRepository.findByRoom(roomId, since);
     } catch (error) {
       throw error;
     }

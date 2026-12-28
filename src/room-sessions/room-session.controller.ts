@@ -1,3 +1,5 @@
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import {
   Controller,
   Delete,
@@ -196,7 +198,8 @@ export class RoomSessionController {
     description: 'Session started successfully',
     type: RoomSessionEntity,
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin','super-admin','hotel-admin','hotel-management','management','hotel-staff')
   @Post(':sessionId/start')
   async startSession(
     @Param('sessionId') sessionId: string,
@@ -227,7 +230,8 @@ export class RoomSessionController {
     description: 'Session paused successfully',
     type: RoomSessionEntity,
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin','super-admin','hotel-admin','hotel-management','management','hotel-staff')
   @Post(':sessionId/pause')
   async pauseSession(
     @Param('sessionId') sessionId: string,
@@ -258,7 +262,8 @@ export class RoomSessionController {
     description: 'Session resumed successfully',
     type: RoomSessionEntity,
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin','super-admin','hotel-admin','hotel-management','management','hotel-staff')
   @Post(':sessionId/resume')
   async resumeSession(
     @Param('sessionId') sessionId: string,
@@ -289,7 +294,8 @@ export class RoomSessionController {
     description: 'Session ended successfully',
     type: RoomSessionEntity,
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin','super-admin','hotel-admin','hotel-management','management','hotel-staff')
   @Post(':sessionId/end')
   async endSession(
     @Param('sessionId') sessionId: string,
@@ -324,7 +330,8 @@ export class RoomSessionController {
     status: 404,
     description: 'Session not found',
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin','super-admin','hotel-admin','hotel-management','management','hotel-staff')
   @Delete(':sessionId')
   async deleteSession(
     @Param('sessionId') sessionId: string,

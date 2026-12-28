@@ -23,13 +23,13 @@ import { FastifyReply, FastifyRequest } from 'fastify';
 import { ICategoryService } from './category.interface';
 import { CreateCategoryDto, UpdateCategoryDto } from './category.dto';
 import { Category } from './category.entity';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { GuestOrJwtGuard } from '../room-sessions/guest-access';
 import { MenuMigration } from './menu-migration';
 import { CatalogGuard } from '../common/catalog.guard';
 import { ObjectIdPipe } from '../utils/object-id.pipe';
 
 @ApiTags('Categories')
-@UseGuards(JwtAuthGuard, CatalogGuard)
+@UseGuards(GuestOrJwtGuard, CatalogGuard)
 @Controller('/categories')
 export class CategoryController {
   private readonly logger = new Logger(CategoryController.name);

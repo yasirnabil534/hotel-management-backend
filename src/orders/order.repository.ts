@@ -307,11 +307,12 @@ export class OrderRepository implements IOrderRepository {
     }
   }
 
-  async findByRoom(roomId: string): Promise<Order[]> {
+  async findByRoom(roomId: string, since?: Date): Promise<Order[]> {
     try {
       return this.prisma.order.findMany({
         where: {
           roomId,
+          ...(since ? { createdAt: { gte: since } } : {}),
           hidden: false,
         },
         include: this.orderInclude,

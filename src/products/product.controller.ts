@@ -18,11 +18,11 @@ import { FastifyReply, FastifyRequest } from 'fastify';
 import { CreateProductDto, UpdateProductDto } from './product.dto';
 import { Product } from './product.entity';
 import { IProductService } from './product.interface';
-import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { GuestOrJwtGuard } from '../room-sessions/guest-access';
 import { CatalogGuard } from '../common/catalog.guard';
 
 @ApiTags('Product APIs')
-@UseGuards(JwtAuthGuard, CatalogGuard)
+@UseGuards(GuestOrJwtGuard, CatalogGuard)
 @Controller('/products')
 export class ProductController {
   private readonly logger = new Logger(ProductController.name);

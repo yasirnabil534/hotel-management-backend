@@ -1,3 +1,4 @@
+import { PrismaService } from '../prisma/prisma.service';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { RoomBooking } from '@prisma/client';
 import { IRoomService } from '../rooms/room.interface';
@@ -10,6 +11,7 @@ export class RoomBookingService implements IRoomBookingService {
   private readonly logger = new Logger(RoomBookingService.name);
 
   constructor(
+    private db: PrismaService,
     @Inject('IRoomBookingRepository')
     private roomBookingRepository: IRoomBookingRepository,
     @Inject('IRoomService')
@@ -319,6 +321,10 @@ export class RoomBookingService implements IRoomBookingService {
         }
       }
 
+      if (['checked-out','cancelled'].includes(updateData.status) &&
+          !['checked-out','cancelled'].includes(existingBooking.status)) {
+        return this.closeStay(id,existingBooking.roomId,updateData);
+      }
       return await this.roomBookingRepository.update(id, updateData);
     } catch (error) {
       if (error instanceof NotFoundException || error instanceof BadRequestException) {
@@ -374,19 +380,26 @@ export class RoomBookingService implements IRoomBookingService {
         throw new BadRequestException(`Booking is already "${booking.status}" and the room has been released`);
       }
 
-      // Update room status back to "available"
-      await this.roomService.update(booking.roomId, { status: 'available' });
-
-      // Update booking status to "checked-out"
-      const updatedBooking = await this.roomBookingRepository.update(bookingId, {
-        status: 'checked-out',
-      });
-
-      return updatedBooking;
+      return this.closeStay(bookingId, booking.roomId, {status:'checked-out'});
     } catch (error) {
       console.error(`Error releasing room for booking ${bookingId}:`, error);
       throw error;
     }
+  }
+
+  private closeStay(id:string, roomId:string, data:any) {
+    return this.db.$transaction(async tx=>{
+      await tx.room.update({where:{id:roomId},data:{status:'available'}});
+      await tx.roomSession.updateMany({
+        where:{roomId,status:{in:['active','pending','paused']}},
+        data:{status:'ended',endedAt:new Date()}
+      });
+      await tx.guestDevice.updateMany({
+        where:{roomId,status:{in:['active','pending']}},
+        data:{status:'ended'}
+      });
+      return tx.roomBooking.update({where:{id},data,include:{room:true,user:true}});
+    });
   }
 
   calculateBalance(booking: RoomBooking): number {

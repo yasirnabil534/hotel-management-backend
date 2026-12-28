@@ -221,6 +221,22 @@ model Room {
   Cart         Cart[]
 }
 
+// One browser approval, bound to a particular stay. The cookie itself is never stored.
+model GuestDevice {
+  id         String    @id @map("_id")
+  roomId     String    @db.ObjectId
+  hotelId    String    @db.ObjectId
+  sessionId  String?   @db.ObjectId
+  code       String
+  status     String    @default("pending")
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  approvedBy String?   @db.ObjectId
+
+  @@index([hotelId, status, expiresAt])
+  @@index([roomId, status])
+}
+
 model RoomSession {
   id           String   @id @default(auto()) @map("_id") @db.ObjectId
   roomId       String   @db.ObjectId

@@ -6,7 +6,7 @@ export interface IOrderRepository {
   findAll(query?: Record<string, any>): Promise<Order[]>;
   findOne(id: string): Promise<Order | null>;
   findByUser(userId: string): Promise<Order[]>;
-  findByRoom(roomId: string): Promise<Order[]>;
+  findByRoom(roomId: string, since?: Date): Promise<Order[]>;
   findByHotel(hotelId: string): Promise<Order[]>;
   findByHotelAndUser(hotelId: string, userId: string): Promise<Order[]>;
   update(id: string, updateOrderDto: UpdateOrderDto): Promise<Order>;
@@ -20,7 +20,7 @@ export interface IOrderService {
   findAll(query?: Record<string, any>): Promise<Order[]>;
   findOne(id: string): Promise<Order>;
   findByUser(userId: string): Promise<Order[]>;
-  findByRoom(roomId: string): Promise<Order[]>;
+  findByRoom(roomId: string, since?: Date): Promise<Order[]>;
   findByHotel(hotelId: string): Promise<Order[]>;
   findByHotelAndUser(hotelId: string, userId: string): Promise<Order[]>;
   update(id: string, updateOrderDto: UpdateOrderDto): Promise<Order>;

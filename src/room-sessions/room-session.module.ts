@@ -1,3 +1,4 @@
+import { GuestController } from './guest.controller';
 import { Module, forwardRef } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { RoomModule } from '../rooms/room.module';
@@ -7,7 +8,7 @@ import { RoomSessionService } from './room-session.service';
 
 @Module({
   imports: [PrismaModule, forwardRef(() => RoomModule)],
-  controllers: [RoomSessionController],
+  controllers: [RoomSessionController, GuestController],
   providers: [
     RoomSessionService,
     RoomSessionRepository,

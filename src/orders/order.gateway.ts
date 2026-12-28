@@ -49,14 +49,14 @@ export class OrderGateway {
   /** Broadcast when a new order is created. */
   emitOrderCreated(order: Order): void {
     const room = `hotel:${order.hotelId}`;
-    this.server.to(room).emit('order:created', order);
+    this.server.to(room).emit('order:created');
     this.logger.log(`Emitted order:created for order ${order.id} to ${room}`);
   }
 
   /** Broadcast when admin advances order status. */
   emitOrderStatusUpdate(order: Order): void {
     const room = `hotel:${order.hotelId}`;
-    this.server.to(room).emit('order:status-updated', order);
+    this.server.to(room).emit('order:status-updated');
     this.logger.log(
       `Emitted order:status-updated for order ${order.id} to ${room}`,
     );
@@ -65,7 +65,7 @@ export class OrderGateway {
   /** Broadcast when an order is cancelled. */
   emitOrderCancelled(order: Order): void {
     const room = `hotel:${order.hotelId}`;
-    this.server.to(room).emit('order:cancelled', order);
+    this.server.to(room).emit('order:cancelled');
     this.logger.log(
       `Emitted order:cancelled for order ${order.id} to ${room}`,
     );

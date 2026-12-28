@@ -1,3 +1,6 @@
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { GuestOrJwtGuard } from '../room-sessions/guest-access';
+import { PrismaService } from '../prisma/prisma.service';
 import {
   Body,
   Controller,
@@ -22,6 +25,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { QueryProcessorInterceptor } from '../common/query-processor.interceptor';
 import {
+  Order,
   CreateOrderDto,
   UpdateOrderDto,
   UpdateOrderStatusDto,
@@ -33,7 +37,7 @@ import {
   ORDER_STATUS_OPTIONS,
 } from './order-status.enum';
 
-const ADMIN_ROLES = ['super-admin', 'admin', 'hotel-management', 'hotel-staff'];
+const ADMIN_ROLES = ['super-admin', 'admin', 'hotel-management', 'hotel-staff', 'hotel-admin', 'management'];
 
 @ApiTags('Orders API')
 @Controller('/orders')
@@ -41,10 +45,21 @@ export class OrderController {
   private readonly logger = new Logger(OrderController.name);
 
   constructor(
+    private db: PrismaService,
     @Inject('IOrderService')
     private readonly orderService: IOrderService,
   ) {}
 
+  private async activeStay(user: any) {
+    const stay = await this.db.roomSession.findFirst({
+      where: { roomId:user.userId, id:user.sessionId, status:'active' },
+      orderBy:{startedAt:'desc'}
+    });
+    if (!stay?.startedAt || !stay.hotelId) throw new ForbiddenException('Stay ended');
+    return stay;
+  }
+
+  @UseGuards(GuestOrJwtGuard)
   @Post()
   @ApiOperation({ summary: 'Create a new order' })
   @ApiResponse({
@@ -52,15 +67,33 @@ export class OrderController {
     description: 'The order has been successfully created.',
   })
   async create(
+    @Request() req,
     @Body() createOrderDto: CreateOrderDto,
     @Res() reply: FastifyReply,
   ): Promise<void> {
     try {
+      if (req.user.type === 'room') {
+        const {userId:roomId} = req.user;
+        const session = await this.activeStay(req.user);
+        const lines = createOrderDto.orderProducts;
+        if (!Array.isArray(lines) || !lines.length || lines.some(line =>
+          !line || typeof line.productId !== 'string' || !/^[a-f0-9]{24}$/i.test(line.productId) ||
+          !Number.isSafeInteger(line.quantity) || line.quantity < 1)) throw new BadRequestException('Invalid products');
+        const products = await this.db.product.findMany({
+          where: {id:{in:lines.map(line=>line.productId)},hotelId:session.hotelId},
+          select:{id:true,price:true}
+        });
+        createOrderDto = {roomId,hotelId:session.hotelId,orderProducts:lines.map(({productId,quantity})=>{
+          const product = products.find(p=>p.id === productId);
+          if (!product) throw new BadRequestException('Product unavailable');
+          return {productId,quantity,price:product.price};
+        })};
+      }
       const order = await this.orderService.create(createOrderDto);
       reply.code(201).send({
         statusCode: 201,
         statusMessage: 'Success',
-        data: order,
+        data: req.user.sessionId ? guestOrder(order) : order,
       });
     } catch (error) {
       this.logger.error(`Error creating order: ${error.message}`, error.stack);
@@ -83,7 +116,7 @@ export class OrderController {
   }
 
   @Get('/tracking/me')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(GuestOrJwtGuard)
   @ApiOperation({
     summary: 'Get order tracking for the authenticated customer or room',
   })
@@ -94,13 +127,13 @@ export class OrderController {
     try {
       const orders =
         req.user.type === 'room'
-          ? await this.orderService.findByRoom(req.user.userId)
+          ? await this.orderService.findByRoom(req.user.userId, (await this.activeStay(req.user)).startedAt)
           : await this.orderService.findByUser(req.user.userId);
 
       reply.code(200).send({
         statusCode: 200,
         statusMessage: 'Success',
-        data: orders,
+        data: req.user.sessionId ? orders.map(guestOrder) : orders,
       });
     } catch (error) {
       this.logger.error(
@@ -115,6 +148,8 @@ export class OrderController {
     }
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...ADMIN_ROLES)
   @Get('/tracking/hotel/:hotelId')
   @ApiOperation({ summary: 'Get order tracking by hotel ID for admin views' })
   async findHotelTrackingOrders(
@@ -141,6 +176,8 @@ export class OrderController {
     }
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...ADMIN_ROLES)
   @Get()
   @ApiOperation({ summary: 'Get all orders' })
   @ApiQuery({
@@ -225,6 +262,8 @@ export class OrderController {
     }
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...ADMIN_ROLES)
   @Get('/hotel/:hotelId')
   @ApiOperation({ summary: 'Get orders by hotel ID' })
   async findByHotel(
@@ -251,6 +290,8 @@ export class OrderController {
     }
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...ADMIN_ROLES)
   @Get('/customer/:customerId')
   @ApiOperation({ summary: 'Get orders by customer ID' })
   async findByCustomer(
@@ -277,6 +318,8 @@ export class OrderController {
     }
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...ADMIN_ROLES)
   @Get('/room/:roomId')
   @ApiOperation({ summary: 'Get orders by room ID' })
   async findByRoom(
@@ -303,6 +346,8 @@ export class OrderController {
     }
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...ADMIN_ROLES)
   @Get('/hotel/:hotelId/customer/:customerId')
   @ApiOperation({ summary: 'Get orders by hotel and customer ID' })
   async findByHotelAndCustomer(
@@ -333,6 +378,8 @@ export class OrderController {
     }
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(...ADMIN_ROLES)
   @Get('/:id')
   @ApiOperation({ summary: 'Get an order by id' })
   async findOne(
@@ -419,7 +466,7 @@ export class OrderController {
   // ── Cancel endpoint (both admin and customer/room) ────────────────────
 
   @Patch('/:id/cancel')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(GuestOrJwtGuard)
   @ApiOperation({
     summary: 'Cancel an order (available to both admin and customer before done status)',
   })
@@ -429,12 +476,19 @@ export class OrderController {
     @Res() reply: FastifyReply,
   ): Promise<void> {
     try {
+      if (req.user.type === 'room') {
+        const stay = await this.activeStay(req.user);
+        const own = await this.db.order.findFirst({where:{
+          id,roomId:stay.roomId,hotelId:stay.hotelId,createdAt:{gte:stay.startedAt},hidden:false
+        }});
+        if (!own) throw new ForbiddenException('Order outside this stay');
+      }
       const cancelledBy = req.user.type === 'human' ? 'admin' : 'customer';
       const order = await this.orderService.cancelOrder(id, cancelledBy);
       reply.code(200).send({
         statusCode: 200,
         statusMessage: 'Success',
-        data: order,
+        data: req.user.sessionId ? guestOrder(order) : order,
       });
     } catch (error) {
       this.logger.error(
@@ -474,4 +528,8 @@ export class OrderController {
       });
     }
   }
+}
+
+function guestOrder({ room, hotel, user, ...order }: Order) {
+  return order;
 }

@@ -1,3 +1,4 @@
+import { PrismaService } from '../prisma/prisma.service';
 import { BadRequestException, forwardRef, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { RoomSession } from '@prisma/client';
 import { IRoomService } from '../rooms/room.interface';
@@ -6,6 +7,7 @@ import { IRoomSessionRepository, IRoomSessionService } from './room-session.inte
 @Injectable()
 export class RoomSessionService implements IRoomSessionService {
   constructor(
+    private db: PrismaService,
     @Inject('IRoomSessionRepository')
     private roomSessionRepository: IRoomSessionRepository,
     @Inject(forwardRef(() => 'IRoomService'))
@@ -165,6 +167,10 @@ export class RoomSessionService implements IRoomSessionService {
         endedBy: adminId,
       });
 
+      await this.db.guestDevice.updateMany({
+        where:{roomId:session.roomId,status:{in:['pending','active']}},
+        data:{status:'ended'}
+      });
       // Set room status to available when session ends
       await this.roomService.update(session.roomId, {
         status: 'available',
