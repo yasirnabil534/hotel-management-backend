@@ -14,7 +14,7 @@ export class RoomBookingRepository implements IRoomBookingRepository {
         data: createRoomBookingDto as any,
         include: {
           room: true,
-          user: true,
+          user: {select:{id:true,name:true,email:true}},
         },
       });
     } catch (error) {
@@ -46,7 +46,7 @@ export class RoomBookingRepository implements IRoomBookingRepository {
       
       const skip = page
         ? (parseInt(page || '1') - 1) * parseInt(limit || '10')
-        : 1;
+        : 0;
       const take = limit ? parseInt(limit) : 10;
 
       let orderBy = undefined;
@@ -149,7 +149,7 @@ export class RoomBookingRepository implements IRoomBookingRepository {
         orderBy,
         include: {
           room: true,
-          user: true,
+          user: {select:{id:true,name:true,email:true}},
         },
       });
     } catch (error) {
@@ -164,7 +164,7 @@ export class RoomBookingRepository implements IRoomBookingRepository {
         where: { id },
         include: {
           room: true,
-          user: true,
+          user: {select:{id:true,name:true,email:true}},
         },
       });
     } catch (error) {
@@ -179,7 +179,7 @@ export class RoomBookingRepository implements IRoomBookingRepository {
         where: { roomId },
         include: {
           room: true,
-          user: true,
+          user: {select:{id:true,name:true,email:true}},
         },
         orderBy: {
           checkInDate: 'desc',
@@ -197,7 +197,7 @@ export class RoomBookingRepository implements IRoomBookingRepository {
         where: { userId },
         include: {
           room: true,
-          user: true,
+          user: {select:{id:true,name:true,email:true}},
         },
         orderBy: {
           checkInDate: 'desc',
@@ -216,7 +216,7 @@ export class RoomBookingRepository implements IRoomBookingRepository {
         data: updateRoomBookingDto as any,
         include: {
           room: true,
-          user: true,
+          user: {select:{id:true,name:true,email:true}},
         },
       });
     } catch (error) {

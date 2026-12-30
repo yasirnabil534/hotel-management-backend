@@ -74,9 +74,9 @@ export class RoomsService implements IRoomService {
     }
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, hotelId: string | null): Promise<void> {
     try {
-      await this.roomRepository.remove(id);
+      await this.roomRepository.remove(id, hotelId);
     } catch (error) {
       if (error.code === 'P2025') {
         throw new NotFoundException(`Room with ID ${id} not found`);
@@ -94,6 +94,7 @@ export class RoomsService implements IRoomService {
     // Check if room has an active session
     const activeSession = await this.roomSessionService.getActiveSessionByRoomId(room.id);
 
+    if(activeSession?.bookingId)throw new UnauthorizedException('Scan the booking QR using your phone camera');
     if (activeSession) {
       const { password: _, ...result } = room;
       return { room: result, status: 'active' };
@@ -107,10 +108,7 @@ export class RoomsService implements IRoomService {
       throw new UnauthorizedException('Session is paused by admin. Please contact administrator.');
     }
 
-    // No active session, create a pending session request
-    await this.roomSessionService.requestSession(roomCode);
-    const { password: _, ...result } = room;
-    return { room: result, status: 'pending', message: 'Session request created. Waiting for admin approval.' };
+    throw new UnauthorizedException('Scan the QR from your current booking');
   }
 
   async generateRoomQRCode(roomId: string, password: string): Promise<{ token: string; qrCode: string }> {
@@ -170,7 +168,8 @@ export class RoomsService implements IRoomService {
       // Check if room has an active session
       const activeSession = await this.roomSessionService.getActiveSessionByRoomId(room.id);
 
-      if (activeSession) {
+      if(activeSession?.bookingId)throw new UnauthorizedException('Scan the booking QR using your phone camera');
+    if (activeSession) {
         const { password: _, ...result } = room;
         return { room: result, status: 'active' };
       }
@@ -183,10 +182,7 @@ export class RoomsService implements IRoomService {
         throw new UnauthorizedException('Session is paused by admin. Please contact administrator.');
       }
 
-      // No active session, create a pending session request
-      await this.roomSessionService.requestSession(room.roomCode);
-      const { password: _, ...result } = room;
-      return { room: result, status: 'pending', message: 'Session request created. Waiting for admin approval.' };
+      throw new UnauthorizedException('Scan the QR from your current booking');
     } catch (error) {
       if (error instanceof UnauthorizedException || error instanceof NotFoundException) {
         throw error;

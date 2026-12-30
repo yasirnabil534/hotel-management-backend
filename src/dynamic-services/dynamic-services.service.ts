@@ -55,9 +55,9 @@ export class DynamicServicesService implements ISystemServiceService {
     }
   }
 
-  async findByHotel(hotelId: string): Promise<SystemService[]> {
+  async findByHotel(hotelId: string, deferImages = false): Promise<SystemService[]> {
     try {
-      return this.systemServiceRepository.findByHotel(hotelId);
+      return this.systemServiceRepository.findByHotel(hotelId, deferImages);
     } catch (error) {
       throw error;
     }

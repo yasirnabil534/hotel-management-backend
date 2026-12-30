@@ -48,77 +48,10 @@ export class RoomSessionService implements IRoomSessionService {
     }
   }
 
-  async requestSession(roomCode: string): Promise<RoomSession> {
-    try {
-      const room = await this.roomService.findByRoomCode(roomCode);
-      if (!room) {
-        throw new NotFoundException(`Room with code ${roomCode} not found`);
-      }
-
-      // Check if there's already a pending session
-      const sessions = await this.roomSessionRepository.findByRoomId(room.id);
-      const pendingSession = sessions.find(s => s.status === 'pending');
-
-      if (pendingSession) {
-        return pendingSession;
-      }
-
-      // Create a new pending session with createdBy and hotelId
-      const session = await this.roomSessionRepository.create({
-        roomId: room.id,
-        hotelId: room.hotelId,
-        createdBy: room.id,
-        status: 'pending',
-      });
-
-      return session;
-    } catch (error) {
-      console.error(`Error requesting session for room code ${roomCode}:`, error);
-      throw error;
-    }
-  }
-
-  async startSession(sessionId: string, adminId: string): Promise<RoomSession> {
-    try {
-      const session = await this.findOne(sessionId);
-
-      if (session.status !== 'pending') {
-        throw new BadRequestException(`Session is not pending. Current status: ${session.status}`);
-      }
-
-      // End any other active sessions for this room
-      const roomSessions = await this.roomSessionRepository.findByRoomId(session.roomId);
-      const activeSessions = roomSessions.filter(s => s.status === 'active');
-      
-      for (const activeSession of activeSessions) {
-        await this.roomSessionRepository.update(activeSession.id, {
-          status: 'ended',
-          endedAt: new Date(),
-        });
-      }
-
-      // Start the session
-      const updatedSession = await this.roomSessionRepository.update(sessionId, {
-        status: 'active',
-        acceptedBy: adminId,
-        startedAt: new Date(),
-      });
-
-      // Set room status to booked when session starts
-      await this.roomService.update(session.roomId, {
-        status: 'booked',
-      });
-
-      return updatedSession;
-    } catch (error) {
-      console.error(`Error starting session with id ${sessionId}:`, error);
-      throw error;
-    }
-  }
-
   async pauseSession(sessionId: string, adminId: string): Promise<RoomSession> {
     try {
       const session = await this.findOne(sessionId);
+      if(session.bookingId)throw new BadRequestException('Manage access and checkout from the booking');
 
       if (session.status !== 'active') {
         throw new BadRequestException(`Can only pause active sessions. Current status: ${session.status}`);
@@ -138,6 +71,7 @@ export class RoomSessionService implements IRoomSessionService {
   async resumeSession(sessionId: string, adminId: string): Promise<RoomSession> {
     try {
       const session = await this.findOne(sessionId);
+      if(session.bookingId)throw new BadRequestException('Manage access and checkout from the booking');
 
       if (session.status !== 'paused') {
         throw new BadRequestException(`Can only resume paused sessions. Current status: ${session.status}`);
@@ -156,7 +90,10 @@ export class RoomSessionService implements IRoomSessionService {
   async endSession(sessionId: string, adminId: string): Promise<RoomSession> {
     try {
       const session = await this.findOne(sessionId);
+      if(session.bookingId)throw new BadRequestException('Manage access and checkout from the booking');
 
+      if(await this.db.roomBooking.count({where:{roomId:session.roomId,status:{notIn:['checked-out','cancelled']}}}))throw new BadRequestException('Use booking checkout');
+      if(await this.db.order.count({where:{roomId:session.roomId,status:{in:['pending','received','in_progress']}}}))throw new BadRequestException('Resolve open orders first');
       if (session.status === 'ended') {
         throw new BadRequestException(`Session is already ended`);
       }
@@ -186,11 +123,13 @@ export class RoomSessionService implements IRoomSessionService {
   async deleteSession(sessionId: string): Promise<RoomSession> {
     try {
       const session = await this.findOne(sessionId);
+      if(session.bookingId)throw new BadRequestException('Manage access and checkout from the booking');
       
       if (!session) {
         throw new NotFoundException(`Room session with ID ${sessionId} not found`);
       }
 
+      if(!['pending','ended'].includes(session.status))throw new BadRequestException('End session first');
       return await this.roomSessionRepository.delete(sessionId);
     } catch (error) {
       if (error instanceof NotFoundException) {

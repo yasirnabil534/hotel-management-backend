@@ -182,6 +182,18 @@ export class ProductRepository implements IProductRepository {
       { [sortBy]: query.sortOrder === 'desc' ? 'desc' : 'asc' },
       { id: 'asc' },
     ];
+    if (query.images === 'deferred') {
+      const [rows, total] = await Promise.all([
+        this.prisma.product.findMany({
+          where, skip, take: limit, orderBy, omit: { images: true },
+        }),
+        this.prisma.product.count({ where }),
+      ]);
+      const data = rows.map(p => ({
+        ...p, images: ['/guest/media/product/' + p.id + '?v=' + p.updatedAt.getTime()],
+      }));
+      return { data, total, page, limit };
+    }
     const [data, total] = await this.prisma.$transaction([
       this.prisma.product.findMany({ where, skip, take: limit, orderBy }),
       this.prisma.product.count({ where }),

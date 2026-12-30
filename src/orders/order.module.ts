@@ -19,6 +19,6 @@ import { PrismaModule } from '../prisma/prisma.module';
     },
     OrderGateway,
   ],
-  exports: ['IOrderService', 'IOrderRepository'],
+  exports: ['IOrderService', 'IOrderRepository',OrderGateway],
 })
 export class OrderModule {}

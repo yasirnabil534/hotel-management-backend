@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import { Room } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateRoomDto, UpdateRoomDto } from './room.dto';
@@ -112,9 +112,10 @@ export class RoomRepository implements IRoomRepository {
 
   async update(id: string, updateRoomDto: UpdateRoomDto): Promise<Room> {
     try {
+      if(updateRoomDto.status&&updateRoomDto.status!=='booked'&&await this.prisma.roomBooking.count({where:{roomId:id,status:{notIn:['checked-out','cancelled']}}}))throw new ConflictException('Check out the current booking first');
       return await this.prisma.room.update({
         where: { id },
-        data: updateRoomDto,
+        data: Object.fromEntries(Object.entries(updateRoomDto).filter(([k])=>['name','category','status','password','initialPrice'].includes(k))),
       });
     } catch (error) {
       console.error(`Error updating room with id ${id} in repository:`, error);
@@ -122,15 +123,19 @@ export class RoomRepository implements IRoomRepository {
     }
   }
 
-  async remove(id: string): Promise<void> {
-    try {
-      await this.prisma.room.delete({
-        where: { id },
-      });
-    } catch (error) {
-      console.error(`Error removing room with id ${id} in repository:`, error);
-      throw error;
-    }
+  async remove(id: string, hotelId: string | null): Promise<void> {
+    await this.prisma.$transaction(async tx => {
+      const where = { id, ...(hotelId === null ? {} : { hotelId }) };
+      const room = await tx.room.findUniqueOrThrow({ where });
+      const linked = { where: { roomId: id } };
+      if (room.status === 'booked' || await tx.roomBooking.count(linked) ||
+          await tx.roomSession.count(linked) || await tx.order.count(linked) ||
+          await tx.checkout.count(linked) || await tx.cart.count(linked) ||
+          await tx.guestDevice.count(linked)) {
+        throw new ConflictException('Rooms with bookings, sessions, carts or order history cannot be deleted.');
+      }
+      await tx.room.delete({ where });
+    });
   }
 
   private generateRoomCode(): string {

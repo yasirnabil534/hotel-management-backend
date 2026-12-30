@@ -12,7 +12,7 @@ export interface IOrderRepository {
   update(id: string, updateOrderDto: UpdateOrderDto): Promise<Order>;
   updateStatus(id: string, status: OrderStatus): Promise<Order>;
   cancelOrder(id: string, cancelledBy: string): Promise<Order>;
-  remove(id: string): Promise<void>;
+  remove(id: string, hotelId: string | null): Promise<void>;
 }
 
 export interface IOrderService {
@@ -26,5 +26,5 @@ export interface IOrderService {
   update(id: string, updateOrderDto: UpdateOrderDto): Promise<Order>;
   updateStatus(id: string, status: OrderStatus): Promise<Order>;
   cancelOrder(id: string, cancelledBy: string): Promise<Order>;
-  remove(id: string): Promise<void>;
+  remove(id: string, hotelId: string | null): Promise<void>;
 }

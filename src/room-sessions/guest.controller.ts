@@ -6,7 +6,6 @@ import {
   ForbiddenException,
   Get,
   Header,
-  HttpException,
   NotFoundException,
   Param,
   Post,
@@ -14,17 +13,35 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common';
-import { randomBytes, randomInt } from 'node:crypto';
+import { OrderGateway } from '../orders/order.gateway';
+import { activate, closed, qr, staff, stayTransaction } from '../room-bookings/stay';
+import {
+  retryWrite,
+  recordCash,
+  refreshPayment,
+  refreshRefund,
+} from '../orders/checkout';
+import { randomBytes } from 'node:crypto';
 import { FastifyReply } from 'fastify';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { deviceId, digest, guestOrigin, guestState } from './guest-access';
+import {
+  deviceId,
+  digest,
+  guestOrigin,
+  guestState,
+  configuredOrigin,
+  GuestOrJwtGuard,
+} from './guest-access';
 
 const maxAge = 30 * 86400;
 
 @Controller('guest')
 export class GuestController {
-  constructor(private db: PrismaService) {}
+  constructor(
+    private db: PrismaService,
+    private events: OrderGateway,
+  ) {}
 
   private cookie(req: any, reply: FastifyReply, token: string) {
     const secure = guestOrigin(req).startsWith('https:') ? '; Secure' : '';
@@ -38,53 +55,57 @@ export class GuestController {
   @Header('Cache-Control', 'no-store')
   async join(
     @Request() req,
-    @Body('roomId') roomId: string,
+    @Body('token') key: string,
     @Res({ passthrough: true }) reply: FastifyReply,
   ) {
     guestOrigin(req);
-    if (typeof roomId !== 'string' || !/^[a-f0-9]{24}$/i.test(roomId))
-      throw new BadRequestException();
-    const room = await this.db.room.findUnique({
-      where: { id: roomId },
-      select: { id: true, hotelId: true, status: true },
-    });
-    if (!room?.hotelId || room.status === 'unavailable')
-      throw new NotFoundException();
-    const oldId = deviceId(req);
-    const previous =
-      oldId && (await this.db.guestDevice.findUnique({ where: { id: oldId } }));
-    if (previous && previous.roomId === room.id) {
-      const state = await guestState(this.db, oldId);
-      if (['active', 'pending', 'paused'].includes(state.status))
-        return { status: state.status };
-    }
     if (
-      await this.db.roomSession.findFirst({
-        where: { roomId: room.id, status: 'paused' },
-      })
+      typeof key !== 'string' ||
+      !/^[a-f0-9]{24}\.[a-zA-Z0-9_-]{43}$/.test(key)
     )
-      throw new ConflictException('Room paused');
-    const pending = await this.db.guestDevice.count({
-      where: {
-        roomId: room.id,
-        status: 'pending',
-        expiresAt: { gt: new Date() },
-      },
-    });
-    if (pending >= 20) throw new HttpException('Too many requests', 429);
+      throw new BadRequestException();
     const token = randomBytes(32).toString('hex');
-    if (oldId) await this.db.guestDevice.deleteMany({ where: { id: oldId } });
-    await this.db.guestDevice.create({
-      data: {
-        id: digest(token),
-        roomId: room.id,
-        hotelId: room.hotelId,
-        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-        code: String(randomInt(100000, 1000000)),
-      },
-    });
-    this.cookie(req, reply, token);
-    return { status: 'pending' };
+    const prior = deviceId(req);
+    const reuse = await retryWrite(() =>
+      this.db.$transaction(async tx => {
+        const booking = await tx.roomBooking.findUnique({
+          where: { id: key.slice(0, 24) },
+        });
+        if (!booking || qr(booking) !== key || booking.status !== 'checked-in')
+          throw new NotFoundException('Inactive booking');
+        const session = await activate(tx, booking);
+        if (session.status !== 'active')
+          throw new ConflictException('Access suspended');
+        const old =
+          prior && (await tx.guestDevice.findUnique({ where: { id: prior } }));
+        if (
+          old &&
+          old.status === 'active' &&
+          old.sessionId === session.id &&
+          old.expiresAt > new Date()
+        )
+          return true;
+        await tx.roomSession.update({
+          where: { id: session.id },
+          data: { updatedAt: new Date() },
+        });
+        if (old) await tx.guestDevice.delete({ where: { id: prior } });
+        await tx.guestDevice.create({
+          data: {
+            id: digest(token),
+            sessionId: session.id,
+            roomId: session.roomId,
+            hotelId: session.hotelId,
+            code: '',
+            status: 'active',
+            expiresAt: new Date(Date.now() + maxAge * 1000),
+          },
+        });
+        return false;
+      }, stayTransaction),
+    );
+    if (!reuse) this.cookie(req, reply, token);
+    return { status: 'active' };
   }
 
   @Get('session')
@@ -92,6 +113,31 @@ export class GuestController {
   session(@Request() req) {
     guestOrigin(req);
     return guestState(this.db, deviceId(req));
+  }
+
+  // Only fetch the photo on demand. Scope every lookup to the active stay.
+  @Get('media/:kind/:id')
+  @UseGuards(GuestOrJwtGuard)
+  @Header('Cache-Control', 'private, no-store')
+  async media(@Request() req, @Param('kind') kind: string, @Param('id') id: string) {
+    const { hotelId, device, sessionId } = req.user;
+    if (!device || !hotelId || req.headers['x-guest-stay'] !== sessionId)
+      throw new ForbiddenException();
+    if (!/^[a-f0-9]{24}$/.test(id)) throw new BadRequestException();
+    const where = { id, hotelId };
+    if (kind === 'service') {
+      const service = await this.db.systemService.findFirst({
+        where: { ...where, isActive: true },
+        select: { image: true },
+      });
+      return { src: service?.image ?? null };
+    }
+    if (kind !== 'product' && kind !== 'category') throw new NotFoundException();
+    const select = { images: true };
+    const item = kind === 'product'
+      ? await this.db.product.findFirst({ where, select })
+      : await this.db.category.findFirst({ where, select });
+    return { src: item?.images[0] ?? null };
   }
 
   @Post('logout')
@@ -106,115 +152,206 @@ export class GuestController {
     return { status: 'idle' };
   }
 
-  private async hotelScope(req: any) {
-    if (req.user.type !== 'human') throw new ForbiddenException();
-    const admin = await this.db.user.findUnique({
-      where: { id: req.user.userId },
-      select: { type: true, hotelId: true },
-    });
-    if (admin?.type === 'super-admin') return {};
+  @Post('payment/:target')
+  async callback(
+    @Param('target') target: string,
+    @Body() payload: any,
+    @Res() reply: FastifyReply,
+  ) {
+    if (!['ipn', 'return'].includes(target)) throw new BadRequestException();
+    let state = 'unverified';
+    try {
+      state = (
+        await refreshPayment(
+          this.db,
+          undefined,
+          payload.tran_id,
+          payload.val_id,
+          this.events,
+        )
+      ).state;
+    } catch (err) {
+      if (target === 'ipn') throw err;
+    }
+    if (target === 'ipn') return reply.send({ state });
+    return reply
+      .code(303)
+      .header(
+        'Location',
+        process.env.GUEST_WEB_ORIGIN +
+          '/profile?payment=' +
+          encodeURIComponent(state),
+      )
+      .send();
+  }
+  @Get('bill')
+  @Header('Cache-Control', 'no-store')
+  async bill(@Request() req) {
+    guestOrigin(req);
+    const device = deviceId(req);
+    const state = await guestState(this.db, device);
     if (
-      !admin?.hotelId ||
-      ![
-        'admin',
-        'hotel-management',
-        'hotel-staff',
-        'hotel-admin',
-        'management',
-      ].includes(admin.type)
+      !state.bookingId ||
+      state.status !== 'active' ||
+      req.headers['x-guest-stay'] !== state.sessionId
     )
       throw new ForbiddenException();
-    return { hotelId: admin.hotelId };
+    return this.summary(state.bookingId, device);
   }
-
-  @Get('requests')
+  async summary(bookingId: string, device?: string) {
+    const [bill, orders, pending] = await Promise.all([
+      this.db.roomBooking.findUnique({
+        where: { id: bookingId },
+        select: {
+          roomSubtotal: true,
+          mealSubtotal: true,
+          serviceTotal: true,
+          onlinePaid: true,
+          cashPaid: true,
+          discount: true,
+          paid: true,
+          total: true,
+          balance: true,
+        },
+      }),
+      this.db.order.findMany({
+        where: { bookingId },
+        select: {
+          id: true,
+          groupId: true,
+          serviceName: true,
+          total: true,
+          payment: true,
+          status: true,
+          items: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.db.checkout.findMany({
+        where: { bookingId, device, state: { in: ['starting', 'waiting'] } },
+        select: { id: true, total: true, paymentUrl: !!device },
+      }),
+    ]);
+    return { bill, orders, pending };
+  }
   @UseGuards(JwtAuthGuard)
+  @Get('bookings/:id')
   @Header('Cache-Control', 'no-store')
-  async requests(@Request() req) {
-    const scope = await this.hotelScope(req);
-    if (!scope.hotelId && typeof req.query.hotelId === 'string')
-      scope.hotelId = req.query.hotelId;
-    const devices = await this.db.guestDevice.findMany({
-      where: { ...scope, status: 'pending', expiresAt: { gt: new Date() } },
-      orderBy: { createdAt: 'asc' },
-      take: 100,
-      select: { id: true, roomId: true, code: true, createdAt: true },
-    });
-    const rooms = await this.db.room.findMany({
-      where: { id: { in: devices.map(d => d.roomId) } },
-      select: { id: true, name: true },
-    });
-    return devices.map(d => ({
-      ...d,
-      name: rooms.find(r => r.id === d.roomId)?.name,
-    }));
+  async overview(@Request() req, @Param('id') id: string) {
+    const b = await this.authorized(req, id);
+    const [access, hotel, summary] = await Promise.all([
+      this.db.roomSession.findFirst({
+        where: { bookingId: id },
+        select: { id: true, status: true },
+      }).then(async stay => ({
+        status: stay?.status || b.status,
+        devices: stay ? await this.db.guestDevice.count({
+          where: { sessionId: stay.id, status: 'active', expiresAt: { gt: new Date() } },
+        }) : 0,
+      })),
+      this.db.hotel.findUniqueOrThrow({
+        where: { id: b.room.hotelId },
+        select: { name: true, hotelDetails: { select: { logo: true } } },
+      }),
+      this.summary(id),
+    ]);
+    return {
+      ...summary,
+      guestOrigin: configuredOrigin(),
+      token: closed.includes(b.status) ? null : qr(b),
+      access: access.status,
+      devices: access.devices,
+      hotel: hotel.name,
+      logo: hotel.hotelDetails?.logo,
+    };
   }
-
-  @Post('requests/:id/:action')
+  async authorized(req: any, id: string) {
+    const hotelId = await staff(this.db, req.user);
+    const b = await this.db.roomBooking.findUnique({
+      where: { id },
+      include: { room: true },
+    });
+    if (!b || (hotelId && b.room.hotelId !== hotelId))
+      throw new ForbiddenException();
+    return b;
+  }
   @UseGuards(JwtAuthGuard)
-  async decide(
+  @Post('bookings/:id/:action')
+  async control(
     @Request() req,
     @Param('id') id: string,
     @Param('action') action: string,
+    @Body('reference') reference?: string,
   ) {
-    if (!['approve', 'reject'].includes(action))
+    const b = await this.authorized(req, id);
+    if (closed.includes(b.status))
+      throw new BadRequestException('Booking closed');
+    if (action === 'collect-cash' || action === 'refund-cash') {
+      const receipt = await recordCash(
+        this.db,
+        id,
+        reference,
+        req.user.userId,
+        action === 'refund-cash',
+      );
+      this.events.emitOrderStatusUpdate(receipt);
+      return { state: receipt.state };
+    }
+    if (action === 'verify' && reference)
+      return refreshPayment(this.db, id, reference, undefined, this.events);
+    if (action === 'refund' && reference)
+      return refreshRefund(this.db, id, reference);
+    if (!['rotate', 'pause', 'resume'].includes(action))
       throw new BadRequestException();
-    const scope = await this.hotelScope(req);
-    const approvedBy = req.user.userId;
-    return this.db.$transaction(async tx => {
-      const device = await tx.guestDevice.findFirst({
-        where: {
-          id,
-          ...scope,
-          status: 'pending',
-          expiresAt: { gt: new Date() },
-        },
-      });
-      if (!device) throw new NotFoundException('Request no longer pending');
-      if (action === 'reject') {
-        await tx.guestDevice.update({
-          where: { id },
-          data: { status: 'rejected' },
-        });
-        return { status: 'rejected' };
-      }
-      const { roomId, hotelId } = device;
-      const room = await tx.room.findUnique({ where: { id: roomId } });
-      if (!room || room.hotelId !== hotelId || room.status === 'unavailable')
-        throw new ForbiddenException();
-      const current = await tx.roomSession.findFirst({
-        where: { roomId, hotelId, status: { in: ['active', 'paused'] } },
-        orderBy: { createdAt: 'desc' },
-      });
-      if (current?.status === 'paused')
-        throw new ConflictException('Resume the room first');
-      // Touch the room in the transaction to serialize concurrent first approvals and checkout.
-      await tx.room.update({
-        where: { id: roomId },
-        data: { status: 'booked', updatedAt: new Date() },
-      });
-      const session =
-        current ||
-        (await tx.roomSession.create({
-          data: {
-            roomId,
-            hotelId,
-            createdBy: roomId,
-            acceptedBy: approvedBy,
-            status: 'active',
-            startedAt: new Date(),
-          },
-        }));
-      await tx.guestDevice.update({
-        where: { id },
+    await this.db.$transaction(async tx => {
+      const rotate = action === 'rotate';
+      await tx.roomBooking.update({
+        where: { id, updatedAt: b.updatedAt },
         data: {
-          sessionId: session.id,
-          approvedBy,
-          status: 'active',
-          expiresAt: new Date(Date.now() + maxAge * 1000),
+          updatedAt: new Date(),
+          qrVersion: rotate ? randomBytes(16).toString('hex') : undefined,
         },
       });
-      return { status: 'active' };
+      if (rotate) {
+        await tx.roomSession.updateMany({
+          where: { bookingId: id },
+          data: { updatedAt: new Date() },
+        });
+        await tx.guestDevice.updateMany({
+          where: { roomId: b.roomId, status: 'active' },
+          data: { status: 'ended' },
+        });
+      } else {
+        if (b.status !== 'checked-in') throw new BadRequestException();
+        await activate(tx, b);
+        await tx.roomSession.updateMany({
+          where: { bookingId: id, status: { in: ['active', 'paused'] } },
+          data: { status: action === 'pause' ? 'paused' : 'active' },
+        });
+      }
     });
+    return { ok: true };
+  }
+  @UseGuards(JwtAuthGuard)
+  @Get('settings/:id')
+  async settings(@Request() req, @Param('id') id: string) {
+    const hotel = await staff(this.db, req.user, true);
+    if (hotel && hotel !== id) throw new ForbiddenException();
+    return this.db.hotel.findUniqueOrThrow({
+      where: { id },
+      select: { roomBilling: true },
+    });
+  }
+  @UseGuards(JwtAuthGuard)
+  @Post('settings/:id')
+  async configure(@Request() req, @Param('id') id: string, @Body() body: any) {
+    await this.settings(req, id);
+    if (typeof body.roomBilling !== 'boolean')
+      throw new BadRequestException('Choose room billing availability');
+    await this.db.hotel.update({
+      where: { id },
+      data: { roomBilling: body.roomBilling, onlinePay: false },
+    });
+    return { ok: true };
   }
 }

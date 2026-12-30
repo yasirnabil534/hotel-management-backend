@@ -21,6 +21,8 @@ import { GenerateRoomQRDto, RoomQRResponseDto } from './room-qr.dto';
 import { CreateRoomDto, UpdateRoomDto } from './room.dto';
 import { RoomEntity } from './room.entity';
 import { IRoomService } from './room.interface';
+import { staff } from '../room-bookings/stay';
+import { PrismaService } from '../prisma/prisma.service';
 
 @ApiTags('Room APIs')
 @ApiBearerAuth()
@@ -29,6 +31,7 @@ export class RoomController {
   private readonly logger = new Logger(RoomController.name);
 
   constructor(
+    private db: PrismaService,
     @Inject('IRoomService')
     private readonly roomsService: IRoomService,
   ) {}
@@ -166,9 +169,9 @@ export class RoomController {
   })
   @UseGuards(JwtAuthGuard)
   @Delete(':id')
-  async remove(@Param('id') id: string, @Res() reply: FastifyReply): Promise<void> {
+  async remove(@Param('id') id: string, @Request() req, @Res() reply: FastifyReply): Promise<void> {
     try {
-      await this.roomsService.remove(id);
+      await this.roomsService.remove(id, await staff(this.db, req.user, true));
       reply.send({
         statusCode: 200,
         statusMessage: 'Success',

@@ -1,3 +1,6 @@
+import {OrderGateway} from './order.gateway';
+import {place} from './checkout';
+import {staff} from '../room-bookings/stay';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { GuestOrJwtGuard } from '../room-sessions/guest-access';
 import { PrismaService } from '../prisma/prisma.service';
@@ -45,7 +48,7 @@ export class OrderController {
   private readonly logger = new Logger(OrderController.name);
 
   constructor(
-    private db: PrismaService,
+    private db: PrismaService,private events:OrderGateway,
     @Inject('IOrderService')
     private readonly orderService: IOrderService,
   ) {}
@@ -55,6 +58,7 @@ export class OrderController {
       where: { roomId:user.userId, id:user.sessionId, status:'active' },
       orderBy:{startedAt:'desc'}
     });
+    if (stay?.bookingId && (!user.device||user.bookingId!==stay.bookingId))throw new ForbiddenException('Scan the booking QR');
     if (!stay?.startedAt || !stay.hotelId) throw new ForbiddenException('Stay ended');
     return stay;
   }
@@ -75,6 +79,11 @@ export class OrderController {
       if (req.user.type === 'room') {
         const {userId:roomId} = req.user;
         const session = await this.activeStay(req.user);
+        if(session.bookingId){
+          const data=await place(this.db,req.user,createOrderDto,this.events);
+          reply.code(201).send({data});
+          return;
+        }
         const lines = createOrderDto.orderProducts;
         if (!Array.isArray(lines) || !lines.length || lines.some(line =>
           !line || typeof line.productId !== 'string' || !/^[a-f0-9]{24}$/i.test(line.productId) ||
@@ -89,6 +98,12 @@ export class OrderController {
           return {productId,quantity,price:product.price};
         })};
       }
+      if(req.user.type!=='room'){
+        const {hotelId,userId,orderProducts}=createOrderDto;
+        const scope=await staff(this.db,req.user);
+        if(scope&&scope!==hotelId)throw new ForbiddenException();
+        createOrderDto={hotelId,userId,orderProducts};
+      }
       const order = await this.orderService.create(createOrderDto);
       reply.code(201).send({
         statusCode: 201,
@@ -100,7 +115,7 @@ export class OrderController {
       reply.code(error.status || 500).send({
         statusCode: error.status || 500,
         statusMessage: 'Failed',
-        error: error.message,
+        error: error.status ? error.message : 'Could not confirm the order. Check Orders before retrying.',
       });
     }
   }
@@ -125,6 +140,11 @@ export class OrderController {
     @Res() reply: FastifyReply,
   ): Promise<void> {
     try {
+      if(req.user.bookingId){
+        const orders=await this.db.order.findMany({where:{bookingId:req.user.bookingId,hidden:false},orderBy:{createdAt:'desc'}});
+        reply.send({data:orders.map(({placedBy,refundRef,cashReceivedBy,cashRefundedBy,items,...o})=>({...o,mine:placedBy===req.user.device,OrderProduct:(items as any[]).map(i=>({...i,product:{id:i.productId,name:i.name}}))}))});
+        return;
+      }
       const orders =
         req.user.type === 'room'
           ? await this.orderService.findByRoom(req.user.userId, (await this.activeStay(req.user)).startedAt)
@@ -241,11 +261,13 @@ export class OrderController {
     description: 'Filter orders by tracking status. Can be one of ALL_ORDER_STATUSES, or "active" (pending, received, in_progress), "canceled_by_admin", "canceled_by_customer".',
   })
   @UseInterceptors(QueryProcessorInterceptor)
-  async findAll(
+  async findAll(@Request() req,
     @Query() query: Record<string, any>,
     @Res() reply: FastifyReply,
   ): Promise<void> {
     try {
+      const hotelId=await staff(this.db,req.user);
+      if(hotelId)query.hotelId=hotelId;
       const orders = await this.orderService.findAll(query);
       reply.code(200).send({
         statusCode: 200,
@@ -403,18 +425,23 @@ export class OrderController {
     }
   }
 
+  private async ensureStaff(req:any,id:string){
+    const hotelId=await staff(this.db,req.user);
+    if(hotelId&&!await this.db.order.count({where:{id,hotelId}}))throw new ForbiddenException();
+  }
   // ── Admin-only endpoints ──────────────────────────────────────────────
 
   @Put('/:id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...ADMIN_ROLES)
   @ApiOperation({ summary: 'Update an order (admin only)' })
-  async update(
+  async update(@Request() req,
     @Param('id') id: string,
     @Body() updateOrderDto: UpdateOrderDto,
     @Res() reply: FastifyReply,
   ): Promise<void> {
     try {
+      await this.ensureStaff(req,id);
       const order = await this.orderService.update(id, updateOrderDto);
       reply.code(200).send({
         statusCode: 200,
@@ -435,12 +462,13 @@ export class OrderController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles(...ADMIN_ROLES)
   @ApiOperation({ summary: 'Update an order tracking status (admin only)' })
-  async updateStatus(
+  async updateStatus(@Request() req,
     @Param('id') id: string,
     @Body() updateOrderStatusDto: UpdateOrderStatusDto,
     @Res() reply: FastifyReply,
   ): Promise<void> {
     try {
+      await this.ensureStaff(req,id);
       const order = await this.orderService.updateStatus(
         id,
         updateOrderStatusDto.status,
@@ -479,10 +507,10 @@ export class OrderController {
       if (req.user.type === 'room') {
         const stay = await this.activeStay(req.user);
         const own = await this.db.order.findFirst({where:{
-          id,roomId:stay.roomId,hotelId:stay.hotelId,createdAt:{gte:stay.startedAt},hidden:false
+          id,roomId:stay.roomId,hotelId:stay.hotelId,bookingId:stay.bookingId||undefined,placedBy:req.user.device,createdAt:{gte:stay.startedAt},hidden:false
         }});
         if (!own) throw new ForbiddenException('Order outside this stay');
-      }
+      }else await this.ensureStaff(req,id);
       const cancelledBy = req.user.type === 'human' ? 'admin' : 'customer';
       const order = await this.orderService.cancelOrder(id, cancelledBy);
       reply.code(200).send({
@@ -511,10 +539,11 @@ export class OrderController {
   @ApiOperation({ summary: 'Delete an order (admin only)' })
   async remove(
     @Param('id') id: string,
+    @Request() req,
     @Res() reply: FastifyReply,
   ): Promise<void> {
     try {
-      await this.orderService.remove(id);
+      await this.orderService.remove(id, await staff(this.db, req.user, true));
       reply.code(200).send({
         statusCode: 200,
         statusMessage: 'Success',
@@ -530,6 +559,6 @@ export class OrderController {
   }
 }
 
-function guestOrder({ room, hotel, user, ...order }: Order) {
+function guestOrder({ room, hotel, user, placedBy,refundRef,cashReceivedBy,cashRefundedBy,...order }: any) {
   return order;
 }

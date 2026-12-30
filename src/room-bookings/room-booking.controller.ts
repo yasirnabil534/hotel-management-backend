@@ -21,6 +21,24 @@ import { AddPaymentDto, CreateRoomBookingDto, UpdateRoomBookingDto } from './roo
 import { RoomBookingEntity } from './room-booking.entity';
 import { IRoomBookingService } from './room-booking.interface';
 
+import {staff} from './stay';
+import {PrismaService} from '../prisma/prisma.service';
+import {Injectable,ForbiddenException} from '@nestjs/common';
+@Injectable()
+class BookingScope {
+ constructor(private db:PrismaService){}
+ async canActivate(ctx:any){
+   const req=ctx.switchToHttp().getRequest();
+   const hotelId=await staff(this.db,req.user,req.method==='DELETE');
+   if(!hotelId)return true;
+   req.bookingHotel=hotelId;
+   const roomId=req.params.roomId||req.body?.roomId;
+   if(req.params.userId)throw new ForbiddenException();
+   if(req.params.id&&!await this.db.roomBooking.count({where:{id:req.params.id,room:{hotelId}}}))throw new ForbiddenException();
+   if(roomId&&!await this.db.room.count({where:{id:roomId,hotelId}}))throw new ForbiddenException();
+   return true;
+ }
+}
 @ApiTags('Room Booking APIs')
 @ApiBearerAuth()
 @Controller('/room-bookings')
@@ -39,7 +57,7 @@ export class RoomBookingController {
     type: RoomBookingEntity,
   })
   @ApiBody({ type: CreateRoomBookingDto })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard,BookingScope)
   @Post()
   async create(
     @Body() createRoomBookingDto: CreateRoomBookingDto,
@@ -91,12 +109,12 @@ export class RoomBookingController {
     description: 'Returns all room bookings',
     type: [RoomBookingEntity],
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard,BookingScope)
   @UseInterceptors(QueryProcessorInterceptor)
   @Get()
   async findAll(@Request() req, @Res() reply: FastifyReply): Promise<void> {
     try {
-      const bookings = await this.roomBookingService.findAll(req.processedQuery);
+      const bookings = await this.roomBookingService.findAll({...req.processedQuery,hotelId:req.bookingHotel||req.processedQuery?.hotelId});
       reply.send({
         statusCode: 200,
         statusMessage: 'Success',
@@ -118,7 +136,7 @@ export class RoomBookingController {
     description: 'Returns a room booking',
     type: RoomBookingEntity,
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard,BookingScope)
   @Get(':id')
   async findOne(@Param('id') id: string, @Res() reply: FastifyReply): Promise<void> {
     try {
@@ -145,7 +163,7 @@ export class RoomBookingController {
     description: 'Returns all bookings for the room',
     type: [RoomBookingEntity],
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard,BookingScope)
   @Get('room/:roomId')
   async findByRoomId(@Param('roomId') roomId: string, @Res() reply: FastifyReply): Promise<void> {
     try {
@@ -171,7 +189,7 @@ export class RoomBookingController {
     description: 'Returns all bookings for the user',
     type: [RoomBookingEntity],
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard,BookingScope)
   @Get('user/:userId')
   async findByUserId(@Param('userId') userId: string, @Res() reply: FastifyReply): Promise<void> {
     try {
@@ -198,7 +216,7 @@ export class RoomBookingController {
     type: RoomBookingEntity,
   })
   @ApiBody({ type: UpdateRoomBookingDto })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard,BookingScope)
   @Patch(':id')
   async update(
     @Param('id') id: string,
@@ -230,7 +248,7 @@ export class RoomBookingController {
     type: RoomBookingEntity,
   })
   @ApiBody({ type: AddPaymentDto })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard,BookingScope)
   @Post(':id/payment')
   async addPayment(
     @Param('id') id: string,
@@ -250,7 +268,7 @@ export class RoomBookingController {
       reply.code(statusCode).send({
         statusCode,
         statusMessage: 'Failed',
-        error: error.message,
+          error: error.status ? error.message : 'Could not confirm payment. Check the current balance.',
       });
     }
   }
@@ -261,7 +279,7 @@ export class RoomBookingController {
     description: 'Room released successfully',
     type: RoomBookingEntity,
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard,BookingScope)
   @Post(':id/release')
   async releaseRoom(
     @Param('id') id: string,
@@ -280,7 +298,7 @@ export class RoomBookingController {
       reply.code(statusCode).send({
         statusCode,
         statusMessage: 'Failed',
-        error: error.message,
+          error: error.status ? error.message : 'Could not confirm checkout. Refresh the booking before retrying.',
       });
     }
   }
@@ -290,7 +308,7 @@ export class RoomBookingController {
     status: 200,
     description: 'Booking deleted successfully',
   })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard,BookingScope)
   @Delete(':id')
   async remove(@Param('id') id: string, @Res() reply: FastifyReply): Promise<void> {
     try {

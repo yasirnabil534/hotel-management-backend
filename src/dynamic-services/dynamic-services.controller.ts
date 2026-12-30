@@ -169,9 +169,10 @@ export class DynamicServicesController {
   async findByHotel(
     @Param('hotelId') hotelId: string,
     @Res() reply: FastifyReply,
+    @Query('images') images?: string,
   ): Promise<void> {
     try {
-      const services = await this.systemServiceService.findByHotel(hotelId);
+      const services = await this.systemServiceService.findByHotel(hotelId, images === 'deferred');
       reply.code(200).send({
         statusCode: 200,
         statusMessage: 'Success',

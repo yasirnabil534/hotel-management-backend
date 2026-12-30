@@ -171,9 +171,9 @@ export class OrderService implements IOrderService {
     }
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, hotelId: string | null): Promise<void> {
     try {
-      await this.orderRepository.remove(id);
+      await this.orderRepository.remove(id, hotelId);
     } catch (error) {
       if (error.code === 'P2025') {
         throw new NotFoundException(`Order with ID ${id} not found`);

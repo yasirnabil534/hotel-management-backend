@@ -1,9 +1,17 @@
+import { qr } from '../room-bookings/stay';
 import { GuestController } from './guest.controller';
 import { GuestOrJwtGuard, deviceId, guestOrigin } from './guest-access';
 import { RoomBookingService } from '../room-bookings/room-booking.service';
 
 describe('browser room access', () => {
   const room = { id: 'a'.repeat(24), hotelId: 'hotel', name: 'Suite 1' };
+  const booking = {
+    id: 'b'.repeat(24),
+    qrVersion: null,
+    roomId: room.id,
+    status: 'checked-in',
+    balance: 0,
+  };
   const admin = { user: { type: 'human', userId: 'reception' }, query: {} };
   const phone = () => ({
     headers: {
@@ -19,10 +27,13 @@ describe('browser room access', () => {
   beforeEach(() => {
     process.env.GUEST_WEB_ORIGIN = 'https://guest.example.org';
     devices.clear();
+    process.env.GUEST_QR_SECRET = 'test';
     stay = null;
+    booking.status = 'checked-in';
+    booking.qrVersion = null;
     db = {
       $transaction: callback => callback(db),
-      room: { findUnique: async () => room, update: jest.fn() },
+      room: { findUnique: async () => room, update: async () => room },
       user: {
         findUnique: async ({ where }) => ({
           type: 'hotel-management',
@@ -41,8 +52,7 @@ describe('browser room access', () => {
             : null;
         },
         count: async () => devices.size,
-        create: async ({ data }) =>
-          devices.set(data.id, { ...data, status: 'pending' }),
+        create: async ({ data }) => devices.set(data.id, { ...data }),
         update: async ({ where, data }) =>
           Object.assign(devices.get(where.id), data),
         updateMany: async ({ data }) =>
@@ -55,12 +65,16 @@ describe('browser room access', () => {
           typeof where.status === 'string' && stay?.status !== where.status
             ? null
             : stay,
+        update: jest.fn(),
         create: jest.fn(async ({ data }) => (stay = { ...data, id: 'stay' })),
         updateMany: async ({ data }) => Object.assign(stay, data),
       },
-      roomBooking: { update: jest.fn() },
+      roomBooking: { findUnique: async () => booking, update: jest.fn() },
+      hotel: { findUnique: async () => ({ roomBilling: true }) },
+      order: { findMany: async () => [], count: async () => 0 },
+      checkout: { count: async () => 0 },
     };
-    controller = new GuestController(db);
+    controller = new GuestController(db, null);
     guard = new GuestOrJwtGuard(db);
   });
   afterAll(() => {
@@ -75,7 +89,7 @@ describe('browser room access', () => {
         req.headers.cookie = value.split(';')[0];
       },
     };
-    await controller.join(req, room.id, response as any);
+    await controller.join(req, qr(booking), response as any);
     return deviceId(req);
   }
   it('checks the exact site when a proxied GET omits Origin', () => {
@@ -122,56 +136,48 @@ describe('browser room access', () => {
     }
   });
 
-  it('requires individual approval and invalidates the stay at checkout', async () => {
+  it('joins two devices without approval, pauses and invalidates both on checkout', async () => {
     const first = phone(),
       second = phone();
     const id = await request(first);
     expect(await request(first)).toBe(id);
-    expect((await controller.session(first)).code).toMatch(/^\d{6}$/);
-    await expect(guard.authorize(first)).rejects.toThrow();
-    await expect(
-      controller.decide(
-        { user: { type: 'human', userId: 'another' } },
-        id,
-        'approve',
-      ),
-    ).rejects.toThrow();
-    await controller.decide(admin, id, 'approve');
+    expect(await request(second)).not.toBe(id);
     expect(await guard.authorize(first)).toBe(true);
-    const other = await request(second);
-    expect(other).not.toBe(id);
-    await expect(guard.authorize(second)).rejects.toThrow();
-    await controller.decide(admin, other, 'approve');
+    expect(await guard.authorize(second)).toBe(true);
     expect(db.roomSession.create).toHaveBeenCalledTimes(1);
     stay.status = 'paused';
     await expect(guard.authorize(first)).rejects.toThrow();
     stay.status = 'active';
-    expect(await guard.authorize(second)).toBe(true);
     const bookings = new RoomBookingService(
       db,
-      { findOne: async () => ({ roomId: room.id, status: 'booked' }) } as any,
+      { findOne: async () => booking } as any,
       null,
       null,
     );
-    await bookings.releaseRoom('booking');
-    await expect(guard.authorize(first)).rejects.toThrow();
+    db.order.findMany = async () => [
+      { id: '1', serviceName: 'Spa', status: 'in_progress' },
+    ];
+    await expect(bookings.releaseRoom(booking.id)).rejects.toThrow('Spa');
+    expect(stay.status).toBe('active');
+    db.order.findMany = async () => [];
+    await bookings.releaseRoom(booking.id);
     await expect(guard.authorize(second)).rejects.toThrow();
-    expect(stay.status).toBe('ended');
+    await expect(guard.authorize(first)).rejects.toThrow();
   });
-  it('does not recreate rejected requests while polling', async () => {
-    const browser = phone();
-    const id = await request(browser);
-    await controller.decide(admin, id, 'reject');
-    expect((await controller.session(browser)).status).toBe('rejected');
-    await expect(controller.decide(admin, id, 'approve')).rejects.toThrow();
-    expect(devices.size).toBe(1);
+  it('rejects room IDs, rotated codes and inactive bookings', async () => {
+    const key = qr(booking);
+    booking.qrVersion = 'rotate';
+    for (const token of [room.id, key])
+      await expect(controller.join(phone(), token, null)).rejects.toThrow();
+    booking.status = 'confirmed';
+    await expect(request(phone())).rejects.toThrow();
   });
   it('expires requests and rejects other origins', async () => {
     const browser = phone();
     const id = await request(browser);
     devices.get(id).expiresAt = new Date(0);
     expect((await controller.session(browser)).status).toBe('expired');
-    await expect(controller.decide(admin, id, 'approve')).rejects.toThrow();
+
     browser.headers.origin = 'https://other.example.org';
     await expect(request(browser)).rejects.toThrow();
   });

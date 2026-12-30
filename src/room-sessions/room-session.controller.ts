@@ -192,38 +192,6 @@ export class RoomSessionController {
     }
   }
 
-  @ApiOperation({ summary: 'Start a session by approving pending request (Admin only)' })
-  @ApiResponse({
-    status: 200,
-    description: 'Session started successfully',
-    type: RoomSessionEntity,
-  })
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin','super-admin','hotel-admin','hotel-management','management','hotel-staff')
-  @Post(':sessionId/start')
-  async startSession(
-    @Param('sessionId') sessionId: string,
-    @Request() req,
-    @Res() reply: FastifyReply,
-  ): Promise<void> {
-    try {
-      const session = await this.roomSessionService.startSession(sessionId, req.user.userId);
-      reply.send({
-        statusCode: 200,
-        statusMessage: 'Success',
-        data: session,
-      });
-    } catch (error) {
-      this.logger.error(`Error starting session: ${error.message}`, error.stack);
-      const statusCode = error.status || 500;
-      reply.code(statusCode).send({
-        statusCode,
-        statusMessage: 'Failed',
-        error: error.message,
-      });
-    }
-  }
-
   @ApiOperation({ summary: 'Pause a room session (Admin only)' })
   @ApiResponse({
     status: 200,

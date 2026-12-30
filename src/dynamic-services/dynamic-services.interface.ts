@@ -11,7 +11,7 @@ export interface ISystemServiceRepository {
   ): Promise<SystemService>;
   findAll(query?: Record<string, any>): Promise<SystemService[]>;
   findOne(id: string): Promise<SystemService | null>;
-  findByHotel(hotelId: string): Promise<SystemService[]>;
+  findByHotel(hotelId: string, deferImages?: boolean): Promise<SystemService[]>;
   update(
     id: string,
     updateSystemServiceDto: UpdateSystemServiceDto,
@@ -31,7 +31,7 @@ export interface ISystemServiceService {
   ): Promise<SystemService>;
   findAll(query?: Record<string, any>): Promise<SystemService[]>;
   findOne(id: string): Promise<SystemService>;
-  findByHotel(hotelId: string): Promise<SystemService[]>;
+  findByHotel(hotelId: string, deferImages?: boolean): Promise<SystemService[]>;
   update(
     id: string,
     updateSystemServiceDto: UpdateSystemServiceDto,

@@ -47,14 +47,14 @@ export class OrderGateway {
   // ── Methods called by OrderService ────────────────────────────────────
 
   /** Broadcast when a new order is created. */
-  emitOrderCreated(order: Order): void {
+  emitOrderCreated(order: Pick<Order,'hotelId'|'id'>): void {
     const room = `hotel:${order.hotelId}`;
     this.server.to(room).emit('order:created');
     this.logger.log(`Emitted order:created for order ${order.id} to ${room}`);
   }
 
   /** Broadcast when admin advances order status. */
-  emitOrderStatusUpdate(order: Order): void {
+  emitOrderStatusUpdate(order: Pick<Order,'hotelId'|'id'>): void {
     const room = `hotel:${order.hotelId}`;
     this.server.to(room).emit('order:status-updated');
     this.logger.log(

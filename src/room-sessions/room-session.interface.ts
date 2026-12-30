@@ -14,8 +14,6 @@ export interface IRoomSessionService {
   findAll(query?: Record<string, any>): Promise<RoomSession[]>;
   findOne(id: string): Promise<RoomSession | null>;
   findByRoomId(roomId: string): Promise<RoomSession[]>;
-  requestSession(roomCode: string): Promise<RoomSession>;
-  startSession(sessionId: string, adminId: string): Promise<RoomSession>;
   pauseSession(sessionId: string, adminId: string): Promise<RoomSession>;
   resumeSession(sessionId: string, adminId: string): Promise<RoomSession>;
   endSession(sessionId: string, adminId: string): Promise<RoomSession>;

@@ -1,4 +1,6 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {adjust,refreshRefund,retryWrite,updateCashGroup} from './checkout';
+import { stayTransaction } from '../room-bookings/stay';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateOrderDto, Order, UpdateOrderDto } from './order.dto';
 import { IOrderRepository } from './order.interface';
@@ -429,8 +431,8 @@ export class OrderRepository implements IOrderRepository {
   async update(id: string, updateOrderDto: UpdateOrderDto): Promise<Order> {
     try {
       return this.prisma.order.update({
-        where: { id },
-        data: updateOrderDto,
+        where: { id, OR:[{bookingId:null},{bookingId:{isSet:false}}] },
+        data: {total:updateOrderDto.total,status:updateOrderDto.status},
         include: {
           user: {
             select: {
@@ -476,8 +478,9 @@ export class OrderRepository implements IOrderRepository {
 
   async updateStatus(id: string, status: OrderStatus): Promise<Order> {
     try {
+      if(status===OrderStatus.CANCELLED)return this.cancelOrder(id,'admin');
       return this.prisma.order.update({
-        where: { id },
+        where: { id,status:{in:status==='pending'?['pending']:status==='received'?['pending','received']:['pending','received','in_progress']} },
         data: { status },
         include: this.orderInclude,
       });
@@ -487,28 +490,33 @@ export class OrderRepository implements IOrderRepository {
   }
 
   async cancelOrder(id: string, cancelledBy: string): Promise<Order> {
-    try {
-      return this.prisma.order.update({
-        where: { id },
-        data: { 
-          status: OrderStatus.CANCELLED,
-          cancelledBy 
-        },
-        include: this.orderInclude,
-      });
-    } catch (error) {
-      throw error;
+    const cancelled=await retryWrite(()=>this.prisma.$transaction(async tx=>{
+      const o=await tx.order.findUniqueOrThrow({where:{id}});
+      if(!(cancelledBy==='admin'?['pending','received','in_progress']:['pending','received']).includes(o.status))throw new BadRequestException('This order cannot be cancelled');
+      const paid=o.payment==='paid';
+      const cash=o.payment==='cash paid'||o.payment==='cash due'||o.payment==='no charge';
+      if(o.bookingId&&!cash)await adjust(tx,o.bookingId,-o.total,paid?'online':'room');
+      const payment=o.payment==='cash paid'?'cash refund due':paid&&o.total?'refund pending':'reversed';
+      const updated=await tx.order.update({where:{id,status:o.status},data:{status:'cancelled',cancelledBy,payment:o.bookingId?payment:undefined},include:this.orderInclude});
+      if(cash)await updateCashGroup(tx,o.groupId);
+      return updated;
+    }, stayTransaction));
+    if(cancelled.payment==='refund pending'){
+      try{await refreshRefund(this.prisma,cancelled.bookingId,id)}catch{ /* Keep visible for reconciliation from Bookings. */ }
     }
+    return cancelled;
   }
 
-  async remove(id: string): Promise<void> {
-    try {
-      await this.prisma.order.delete({
-        where: { id },
-      });
-    } catch (error) {
-      throw error;
-    }
+  async remove(id: string, hotelId: string | null): Promise<void> {
+    await this.prisma.$transaction(async tx => {
+      const where = { id, ...(hotelId === null ? {} : { hotelId }) };
+      const order = await tx.order.findUniqueOrThrow({ where });
+      if (order.status !== 'cancelled' || order.bookingId || order.groupId ||
+          order.payment || order.cashReceivedAt || order.cashRefundedAt || order.refundRef) {
+        throw new ConflictException('Only cancelled orders without booking or payment history can be deleted.');
+      }
+      await tx.order.delete({ where });
+    }, stayTransaction);
   }
 
   private get orderInclude() {

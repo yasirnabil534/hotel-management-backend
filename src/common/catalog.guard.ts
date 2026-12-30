@@ -16,7 +16,9 @@ export class CatalogGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest();
     const { userId, type } = req.user;
     const actor =
-      type === 'room'
+      type === 'room' && req.user.device && req.user.hotelId
+        ? { type: 'room', hotelId: req.user.hotelId }
+        : type === 'room'
         ? await this.db.room
             .findUnique({ where: { id: userId }, select: { hotelId: true } })
             .then(room => room && { ...room, type: 'room' })

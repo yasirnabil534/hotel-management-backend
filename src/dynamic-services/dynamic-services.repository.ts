@@ -102,8 +102,15 @@ export class DynamicServicesRepository implements ISystemServiceRepository {
     }
   }
 
-  async findByHotel(hotelId: string): Promise<SystemService[]> {
+  async findByHotel(hotelId: string, deferImages = false): Promise<SystemService[]> {
     try {
+      if (deferImages) {
+        const rows = await this.prisma.systemService.findMany({
+          where: { hotelId, isActive: true },
+          omit: { image: true },
+        });
+        return rows.map(s => ({ ...s, image: '/guest/media/service/' + s.id }));
+      }
       return this.prisma.systemService.findMany({
         where: { hotelId },
         // include: {

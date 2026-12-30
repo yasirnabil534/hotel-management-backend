@@ -89,8 +89,10 @@ export class CategoryRepository implements ICategoryRepository {
       }),
     };
     const order = query.sortOrder === 'desc' ? 'desc' : 'asc';
-    const items = await this.prisma.category.findMany({
+    const deferred = query.images === 'deferred';
+    const rowsForPage = await this.prisma.category.findMany({
       where,
+      omit: { images: deferred },
       skip,
       take: limit,
       orderBy: [
@@ -98,6 +100,9 @@ export class CategoryRepository implements ICategoryRepository {
         { id: 'asc' },
       ],
     });
+    const items = rowsForPage.map(c => ({
+      ...c, images: deferred ? ['/guest/media/category/' + c.id + '?v=' + c.updatedAt.getTime()] : c.images,
+    }));
     if (query.usage !== 'true' || !serviceId) return items;
     const counts = new Map<string, number>();
     const rows = await this.prisma.product.findMany({

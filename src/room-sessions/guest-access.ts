@@ -4,11 +4,12 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+
 import { createHash } from 'node:crypto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PrismaService } from '../prisma/prisma.service';
 
-function configuredOrigin() {
+export function configuredOrigin() {
   const configured = process.env.GUEST_WEB_ORIGIN?.trim();
   if (configured) return configured.replace(/\/+$/, '');
   if (process.env.VERCEL_ENV === 'production') {
@@ -54,19 +55,16 @@ export async function guestState(db: PrismaService, id: string | null) {
   if (!id) return { status: 'idle' };
   const device = await db.guestDevice.findUnique({ where: { id } });
   if (!device || device.expiresAt <= new Date()) return { status: 'expired' };
-  if (device.status !== 'pending' && device.status !== 'active')
-    return { status: device.status };
-  const room = await db.room.findUnique({
-    where: { id: device.roomId },
-    select: { id: true, name: true, category: true, hotelId: true },
-  });
+  if (device.status !== 'active' || !device.sessionId)
+    return { status: 'ended' };
+  const [room, session] = await Promise.all([
+    db.room.findUnique({
+      where: { id: device.roomId },
+      select: { id: true, name: true, category: true, hotelId: true },
+    }),
+    db.roomSession.findUnique({ where: { id: device.sessionId } }),
+  ]);
   if (!room || room.hotelId !== device.hotelId) return { status: 'ended' };
-  if (device.status === 'pending')
-    return { status: 'pending', name: room.name, code: device.code };
-  if (!device.sessionId) return { status: 'ended' };
-  const session = await db.roomSession.findUnique({
-    where: { id: device.sessionId },
-  });
   if (
     !session ||
     session.roomId !== room.id ||
@@ -76,7 +74,28 @@ export async function guestState(db: PrismaService, id: string | null) {
     return { status: 'ended' };
   if (session.status !== 'active')
     return { status: session.status === 'paused' ? 'paused' : 'ended' };
+  if (!session.bookingId) return { status: 'ended' };
+  const [booking, hotel] = await Promise.all([
+    db.roomBooking.findUnique({
+      where: { id: session.bookingId },
+      select: { roomId: true, status: true },
+    }),
+    db.hotel.findUnique({
+      where: { id: room.hotelId },
+      select: { roomBilling:true },
+    }),
+  ]);
+  if (
+    !hotel ||
+    !booking ||
+    booking.roomId !== room.id ||
+    booking.status !== 'checked-in'
+  )
+    return { status: 'ended' };
   return {
+    bookingId: session.bookingId,
+    roomBilling: hotel.roomBilling,
+    cashPay:true,
     status: 'active',
     room: { ...room, type: 'room' },
     sessionId: session.id,
@@ -99,7 +118,7 @@ export class GuestOrJwtGuard extends JwtAuthGuard {
     guestOrigin(req);
     const state = await guestState(this.db, deviceId(req));
     if (state.status !== 'active' || !state.room)
-      throw new UnauthorizedException('Room approval required');
+      throw new UnauthorizedException('Scan the active booking QR');
     if (
       req.headers['x-guest-stay'] &&
       req.headers['x-guest-stay'] !== state.sessionId
@@ -111,6 +130,8 @@ export class GuestOrJwtGuard extends JwtAuthGuard {
       userId: state.room.id,
       hotelId: state.room.hotelId,
       sessionId: state.sessionId,
+      device: deviceId(req),
+      bookingId: state.bookingId,
       startedAt: state.startedAt,
     };
     return true;

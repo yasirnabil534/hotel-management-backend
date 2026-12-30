@@ -1,3 +1,5 @@
+import {retryWrite} from '../orders/checkout';
+import {activate,assertClose,closed,money,stayTransaction} from './stay';
 import { PrismaService } from '../prisma/prisma.service';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { RoomBooking } from '@prisma/client';
@@ -107,11 +109,11 @@ export class RoomBookingService implements IRoomBookingService {
       }
 
       // Calculate totals
-      const subtotal = roomSubtotal + mealSubtotal;
+      const subtotal = money(roomSubtotal + mealSubtotal);
       const discount = createRoomBookingDto.discount || 0;
-      const total = subtotal - discount;
+      const total = money(subtotal - discount);
       const paid = createRoomBookingDto.paid || 0;
-      const balance = total - paid;
+      const balance = money(total - paid);
 
       const bookingData: any = {
         roomId: createRoomBookingDto.roomId,
@@ -148,12 +150,15 @@ export class RoomBookingService implements IRoomBookingService {
         bookingData.createdBy = createdBy;
       }
 
-      // Update room status to "booked"
-      await this.roomService.update(createRoomBookingDto.roomId, { status: 'booked' });
-
-      const booking = await this.roomBookingRepository.create(bookingData);
-
-      return booking;
+      if(!['pending','confirmed','checked-in'].includes(bookingData.status)||balance<0)throw new BadRequestException('Invalid booking status or payment');
+      return this.db.$transaction(async tx=>{
+        const lock=await tx.room.updateMany({where:{id:room.id,status:'available'},data:{status:'booked'}});
+        if(!lock.count)throw new ConflictException('Room already booked');
+        if(await tx.roomBooking.count({where:{roomId:room.id,status:{notIn:closed}}}))throw new ConflictException('This room already has a booking');
+        const b=await tx.roomBooking.create({data:bookingData,include:{room:true}});
+        if(b.status==='checked-in')await activate(tx,b);
+        return b;
+      });
     } catch (error) {
       console.error('Error creating room booking:', error);
       throw error;
@@ -279,12 +284,13 @@ export class RoomBookingService implements IRoomBookingService {
         }
       }
 
-      const subtotal = roomSubtotal + mealSubtotal;
-      const total = subtotal - discount;
-      const balance = total - paid;
+      const subtotal = money(roomSubtotal + mealSubtotal + existingBooking.serviceTotal);
+      const total = money(subtotal - discount);
+      if(paid<money(existingBooking.onlinePaid+existingBooking.cashPaid))throw new BadRequestException('Recorded service payments cannot be removed');
+      const balance = money(total - paid);
 
       const updateData: any = {
-        ...updateRoomBookingDto,
+        ...Object.fromEntries(Object.entries(updateRoomBookingDto).filter(([k])=>['userName','userEmail','userPhone','userId','checkInDate','checkOutDate','numberOfNights','roomPrice','guestCount','discount','paid','status','notes'].includes(k))),
         ...mealSnapshotUpdate,
         roomSubtotal,
         subtotal,
@@ -321,11 +327,16 @@ export class RoomBookingService implements IRoomBookingService {
         }
       }
 
-      if (['checked-out','cancelled'].includes(updateData.status) &&
-          !['checked-out','cancelled'].includes(existingBooking.status)) {
-        return this.closeStay(id,existingBooking.roomId,updateData);
-      }
-      return await this.roomBookingRepository.update(id, updateData);
+      if(balance<0)throw new BadRequestException('Review payments and refund any overpayment before saving');
+      const status=updateData.status??existingBooking.status;
+      if(closed.includes(existingBooking.status)||!['pending','confirmed','checked-in',...closed].includes(status)||
+        (existingBooking.status==='checked-in'&&!['checked-in',...closed].includes(status)))throw new BadRequestException('Invalid booking transition');
+      if(closed.includes(status)) return this.closeStay(id,updateData,existingBooking.updatedAt);
+      return this.db.$transaction(async tx=>{
+        const b=await tx.roomBooking.update({where:{id,updatedAt:existingBooking.updatedAt},data:updateData,include:{room:true}});
+        if(status==='checked-in'&&existingBooking.status!==status)await activate(tx,b);
+        return b;
+      });
     } catch (error) {
       if (error instanceof NotFoundException || error instanceof BadRequestException) {
         throw error;
@@ -339,7 +350,31 @@ export class RoomBookingService implements IRoomBookingService {
 
   async remove(id: string): Promise<void> {
     try {
-      await this.roomBookingRepository.remove(id);
+      await this.db.$transaction(async tx => {
+        const b = await tx.roomBooking.findUniqueOrThrow({ where: { id } });
+        if (
+          !['pending', 'confirmed', 'cancelled'].includes(b.status) ||
+          b.paid || b.onlinePaid || b.cashPaid || b.serviceTotal ||
+          await tx.roomSession.count({ where: { bookingId: id } }) ||
+          await tx.order.count({ where: { bookingId: id } }) ||
+          await tx.checkout.count({ where: { bookingId: id } })
+        ) {
+          throw new ConflictException('Only unused bookings without payments or stay history can be deleted.');
+        }
+        // A cancelled reservation may already have been replaced by a new stay.
+        if (b.status !== 'cancelled') {
+          await assertClose(tx, b, 'cancelled');
+          if (await tx.roomSession.count({ where: { roomId: b.roomId, status: { in: ['active','pending','paused'] } } }) ||
+              await tx.roomBooking.count({ where: { roomId: b.roomId, id: { not: id }, status: { notIn: closed } } })) {
+            throw new ConflictException('This room has another reservation or session.');
+          }
+          await tx.room.updateMany({
+            where: { id: b.roomId, status: 'booked' },
+            data: { status: 'available' },
+          });
+        }
+        await tx.roomBooking.delete({ where: { id } });
+      }, stayTransaction);
     } catch (error) {
       if (error.code === 'P2025') {
         throw new NotFoundException(`Room booking with ID ${id} not found`);
@@ -349,46 +384,45 @@ export class RoomBookingService implements IRoomBookingService {
   }
 
   async addPayment(id: string, amount: number): Promise<RoomBooking> {
+    const booking = await this.findOne(id);
+    if (!Number.isFinite(amount) || amount <= 0 || money(amount) !== amount)
+      throw new BadRequestException('Enter a positive amount with up to two decimal places');
+    if (closed.includes(booking.status) || booking.balance <= 0)
+      throw new ConflictException('This bill is closed or already settled.');
+    const paid = money(booking.paid + amount);
+    if (paid > booking.total)
+      throw new BadRequestException('Payment amount exceeds total booking amount');
+
+    // Never retry a stale payment against a different balance.
     try {
-      const booking = await this.findOne(id);
-
-      if (amount <= 0) {
-        throw new BadRequestException('Payment amount must be greater than 0');
-      }
-
-      const newPaid = booking.paid + amount;
-      const newBalance = booking.total - newPaid;
-
-      if (newPaid > booking.total) {
-        throw new BadRequestException('Payment amount exceeds total booking amount');
-      }
-
-      return await this.roomBookingRepository.update(id, {
-        paid: newPaid,
+      return await this.db.roomBooking.update({
+        where: {
+          id,
+          updatedAt: booking.updatedAt,
+          paid: booking.paid,
+          total: booking.total,
+          status: booking.status,
+        },
+        data: { paid, balance: money(booking.total - paid) },
       });
     } catch (error) {
-      console.error(`Error adding payment to booking ${id}:`, error);
+      if (['P2025', 'P2034'].includes(error.code))
+        throw new ConflictException('The bill changed. Check the current balance before recording payment.');
       throw error;
     }
   }
 
   async releaseRoom(bookingId: string): Promise<RoomBooking> {
-    try {
-      const booking = await this.findOne(bookingId);
-
-      if (booking.status === 'checked-out' || booking.status === 'cancelled') {
-        throw new BadRequestException(`Booking is already "${booking.status}" and the room has been released`);
-      }
-
-      return this.closeStay(bookingId, booking.roomId, {status:'checked-out'});
-    } catch (error) {
-      console.error(`Error releasing room for booking ${bookingId}:`, error);
-      throw error;
-    }
+    return this.closeStay(bookingId, { status: 'checked-out' });
   }
 
-  private closeStay(id:string, roomId:string, data:any) {
-    return this.db.$transaction(async tx=>{
+  private closeStay(id:string, data:any, updatedAt?:Date) {
+    return retryWrite(()=>this.db.$transaction(async tx=>{
+      const current=await tx.roomBooking.findUnique({where:{id}});
+      if (!current) throw new NotFoundException('Booking not found');
+      const roomId = current.roomId;
+      if(closed.includes(current.status)||(updatedAt&&+updatedAt!==+current.updatedAt))throw new ConflictException('Booking changed. Refresh and try again.');
+      await assertClose(tx,{...current,...data},data.status);
       await tx.room.update({where:{id:roomId},data:{status:'available'}});
       await tx.roomSession.updateMany({
         where:{roomId,status:{in:['active','pending','paused']}},
@@ -398,8 +432,8 @@ export class RoomBookingService implements IRoomBookingService {
         where:{roomId,status:{in:['active','pending']}},
         data:{status:'ended'}
       });
-      return tx.roomBooking.update({where:{id},data,include:{room:true,user:true}});
-    });
+      return tx.roomBooking.update({where:{id},data,include:{room:true}});
+    }, stayTransaction));
   }
 
   calculateBalance(booking: RoomBooking): number {

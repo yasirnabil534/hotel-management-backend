@@ -11,7 +11,7 @@ export class HotelRepository implements IHotelRepository {
   async create(createHotelDto: CreateHotelDto): Promise<Hotel> {
     try {
       return await this.prisma.hotel.create({
-        data: createHotelDto,
+        data: {...createHotelDto,roomBilling:true,onlinePay:false},
         include: { hotelDetails: true },
       });
     } catch (error) {
@@ -78,7 +78,7 @@ export class HotelRepository implements IHotelRepository {
     try {
       return await this.prisma.hotel.update({
         where: { id },
-        data: updateHotelDto,
+        data: Object.fromEntries(Object.entries(updateHotelDto).filter(([key])=>['name','rating','address','hotelDetailsId'].includes(key))),
         include: { hotelDetails: true },
       });
     } catch (error) {

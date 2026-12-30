@@ -31,6 +31,8 @@ model User {
 }
 
 model Hotel {
+  roomBilling Boolean @default(true)
+  onlinePay Boolean @default(false)
   id              String   @id @default(auto()) @map("_id") @db.ObjectId
   name            String
   address         String
@@ -145,7 +147,38 @@ model OrderProduct {
   product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
 }
 
+model Checkout {
+  id String @id @default(auto()) @map("_id") @db.ObjectId
+  bookingId String @db.ObjectId
+  roomId String @db.ObjectId
+  sessionId String @db.ObjectId
+  hotelId String @db.ObjectId
+  device String
+  requestId String
+  groups Json
+  total Float
+  state String
+  paymentUrl String?
+  bankId String?
+  createdAt DateTime @default(now())
+  @@unique([bookingId,device,requestId])
+}
+
 model Order {
+  bookingId String? @db.ObjectId
+  sessionId String? @db.ObjectId
+  groupId String? @db.ObjectId
+  serviceId String? @db.ObjectId
+  serviceName String?
+  placedBy String?
+  payment String?
+  refundRef String?
+  cashReceivedBy String? @db.ObjectId
+  cashReceivedAt DateTime?
+  cashRefundedBy String? @db.ObjectId
+  cashRefundedAt DateTime?
+  items Json?
+  @@index([bookingId,status])
   id        String   @id @default(auto()) @map("_id") @db.ObjectId
   userId    String?  @db.ObjectId
   roomId    String?  @db.ObjectId
@@ -221,7 +254,7 @@ model Room {
   Cart         Cart[]
 }
 
-// One browser approval, bound to a particular stay. The cookie itself is never stored.
+// One browser, bound to a particular stay. The cookie itself is never stored.
 model GuestDevice {
   id         String    @id @map("_id")
   roomId     String    @db.ObjectId
@@ -238,6 +271,8 @@ model GuestDevice {
 }
 
 model RoomSession {
+  bookingId String? @db.ObjectId
+  @@index([bookingId])
   id           String   @id @default(auto()) @map("_id") @db.ObjectId
   roomId       String   @db.ObjectId
   hotelId      String?  @db.ObjectId  // Hotel ID for easy filtering by hotel admins
@@ -257,6 +292,10 @@ model RoomSession {
 }
 
 model RoomBooking {
+  qrVersion String?
+  serviceTotal Float @default(0)
+  onlinePaid Float @default(0)
+  cashPaid Float @default(0)
   id              String   @id @default(auto()) @map("_id") @db.ObjectId
   roomId          String   @db.ObjectId
   userId          String?  @db.ObjectId  // Optional: if user is in system
